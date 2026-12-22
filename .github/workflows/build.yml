@@ -30,8 +30,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      # 托管机（ubuntu-latest）自带 Android SDK（ANDROID_HOME 已设、许可已接受），
+      # 缺的 platform / build-tools 由 AGP 构建时自动补装，不需要 setup-android 动作
+      # （它会去装已废弃的 'tools' 包，实测报错退出）。
 
       - name: Gradle 缓存
         uses: actions/cache@v4
