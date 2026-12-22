@@ -119,6 +119,16 @@ class ProjectionView @JvmOverloads constructor(
     }
 
     /**
+     * 把当前 Surface 再交给一次解码器（Surface 没变也发）。悬浮窗和投屏页共用同一个解码器、先后接管画面：
+     * 先挂的一方离开时会给解码器发一次「Surface 没了」（attachDecoder(null)、surfaceDestroyed），
+     * 可能把后挂的一方刚接管的画面顶掉。后挂的一方（FloatingProjectionService）绑定后调这里重新声明所有权。
+     * 主线程调用；还没有 Surface 时发 null，等 surfaceCreated 之后再自然接上。
+     */
+    fun pushSurface() {
+        surfaceListener?.onSurfaceChanged(surface)
+    }
+
+    /**
      * 只清本地的触摸状态，不再发任何事件。发送端报告触摸状态对不上（sendInput 抛 IllegalStateException，
      * 一般是回控连接就绪前的输入被静默丢弃了）时调用：这时补发抬起也会被拒。还按着的手指忽略到抬起为止，
      * 下一次按下重新开始。主线程调用。

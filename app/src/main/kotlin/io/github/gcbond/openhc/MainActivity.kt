@@ -36,6 +36,7 @@ import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
+import io.github.gcbond.openhc.floating.FloatingProjectionService
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
@@ -49,6 +50,7 @@ import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.ui.HomeActions
+import io.github.gcbond.openhc.ui.FloatingProjectionScreen
 import io.github.gcbond.openhc.ui.HomeScreen
 import io.github.gcbond.openhc.ui.OpenHcTheme
 import io.github.gcbond.openhc.ui.Palette
@@ -384,6 +386,8 @@ private fun AppRoot(
     val wDecoder by wireless.decoder.collectAsState()
     val wTouchResets by wireless.touchResets.collectAsState()
     val wirelessProjecting = wState.phase == WirelessPhase.PROJECTING
+    // 悬浮投屏开着没有（FloatingProjectionService 的进程级状态）：开着时投屏页换成占位页。
+    val floatingActive by FloatingProjectionService.running.collectAsState()
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
     // 投屏页显示的是哪种连接的画面。
     var projectionWireless by rememberSaveable { mutableStateOf(false) }
@@ -768,10 +772,13 @@ private fun AppRoot(
                 onBack = closeSettings,
             )
         }
-        Screen.PROJECTION -> if (projectionWireless) {
-            ProjectionScreen(wState.projection, wDecoder, wTouchResets, onInput = wireless::sendInput)
+        Screen.PROJECTION -> if (floatingActive) {
+            // 悬浮投屏中：应用内不显示第二份画面（同一个解码器的输出谁后挂谁拿到），只放占位页和收回按钮。
+            FloatingProjectionScreen(onStop = { FloatingProjectionService.stop(context) })
+        } else if (projectionWireless) {
+            ProjectionScreen(wState.projection, wDecoder, wTouchResets, onInput = wireless::sendInput, onStartFloating = { FloatingProjectionService.startOrGuide(context) })
         } else {
-            ProjectionScreen(state, decoder, touchResets, onInput = controller::sendInput)
+            ProjectionScreen(state, decoder, touchResets, onInput = controller::sendInput, onStartFloating = { FloatingProjectionService.startOrGuide(context) })
         }
     }
     if (reconnectReminder.isNotEmpty() && screen == Screen.HOME) {

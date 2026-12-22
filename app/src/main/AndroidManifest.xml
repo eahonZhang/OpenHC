@@ -162,6 +162,15 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!--
+            悬浮投屏：把投屏画面放进系统悬浮窗（TYPE_APPLICATION_OVERLAY），悬浮在桌面或其他应用上。
+            要 SYSTEM_ALERT_WINDOW 权限（设置 → 启动里那个），入口在投屏页右上角。
+            普通服务不进前台：投屏期间 ConnectionService / WirelessService 已经把进程保活。
+        -->
+        <service
+            android:name=".floating.FloatingProjectionService"
+            android:exported="false" />
+
         <!-- 无线投屏的前台服务：只由本应用自己启动。 -->
         <service
             android:name=".wireless.WirelessService"
