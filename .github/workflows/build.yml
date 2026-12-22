@@ -1,0 +1,88 @@
+# OpenHC 自动打包：push 到 main、打 v* 标签、或手动触发时构建 debug + release APK。
+#
+# 签名：仓库 Secrets 里配置了下面四项时，release 包自动签名（可直接安装）；没配置时产出未签名包。
+#   SIGNING_KEYSTORE_BASE64  签名密钥库（.jks）的 base64（cat xxx.jks | base64 -w 0）
+#   SIGNING_STORE_PASSWORD   密钥库密码
+#   SIGNING_KEY_ALIAS        密钥别名
+#   SIGNING_KEY_PASSWORD     密钥密码
+# 打 v* 标签会额外把 APK 发成 GitHub Release。
+#
+# 说明：连接参数（openhc-identity.json，连接用的私有配置）不在仓库里，CI 打的包不带它，
+# 首页会提示缺少连接参数；正式使用仍然要本地配 OPENHC_IDENTITY_DIR 打包，见 app/build.gradle.kts。
+
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: 配置签名（配了 Secrets 才签）
+        env:
+          KS_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            mkdir -p "$RUNNER_TEMP/signing"
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/signing/keystore.jks"
+            cat > "$RUNNER_TEMP/signing/signing.properties" <<EOF
+          storeFile=$RUNNER_TEMP/signing/keystore.jks
+          storePassword=$KS_PASS
+          keyAlias=$KS_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+            echo "OPENHC_SIGNING=$RUNNER_TEMP/signing/signing.properties" >> "$GITHUB_ENV"
+            echo "签名：已配置（别名 $KS_ALIAS）"
+          else
+            echo "签名：没有配置 Secrets，release 包不签名"
+          fi
+
+      - name: 打包
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
+
+      - name: 收集产物
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/OpenHC-debug.apk
+          cp app/build/outputs/apk/release/*.apk out/
+          ls -la out/
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenHC-APKs
+          path: out/*.apk
+
+      - name: 发布 Release（打 v* 标签时）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.apk
+          generate_release_notes: true
