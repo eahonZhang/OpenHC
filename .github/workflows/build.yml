@@ -65,6 +65,19 @@ jobs:
             echo "签名：没有配置 Secrets，release 包不签名"
           fi
 
+      - name: 配置连接参数（identity）
+        env:
+          ID_B64: ${{ secrets.IDENTITY_JSON_BASE64 }}
+        run: |
+          if [ -n "$ID_B64" ]; then
+            mkdir -p "$RUNNER_TEMP/identity"
+            echo "$ID_B64" | base64 -d > "$RUNNER_TEMP/identity/openhc-identity.json"
+            echo "OPENHC_IDENTITY_DIR=$RUNNER_TEMP/identity" >> "$GITHUB_ENV"
+            echo "连接参数：已配置"
+          else
+            echo "连接参数：没有配置 Secret，安装包会提示缺少 openhc-identity.json"
+          fi
+
       - name: 打包
         run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
 
