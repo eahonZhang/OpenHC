@@ -125,8 +125,13 @@ class ProjectionView @JvmOverloads constructor(
      * 主线程调用；还没有 Surface 时发 null，等 surfaceCreated 之后再自然接上。
      */
     fun pushSurface() {
-        surfaceListener?.onSurfaceChanged(surface)
+        // 还没有 Surface 时什么都不做：发 null 会把别的视图（投屏页）正挂着的输出顶掉，解码器直接释放重来。
+        val current = surface ?: return
+        surfaceListener?.onSurfaceChanged(current)
     }
+
+    /** 现在是否已经绑着解码器（悬浮窗重算时判断要不要重新绑定）。 */
+    val hasDecoder: Boolean get() = attachedDecoder != null
 
     /**
      * 只清本地的触摸状态，不再发任何事件。发送端报告触摸状态对不上（sendInput 抛 IllegalStateException，
