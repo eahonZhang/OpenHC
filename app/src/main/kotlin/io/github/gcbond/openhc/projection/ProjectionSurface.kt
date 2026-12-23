@@ -25,6 +25,7 @@ fun ProjectionSurface(
     immersive: Boolean = true,
     fullScreen: Boolean = true,
     touchResetKey: Int = 0,
+    hideDock: Boolean = false,
 ) {
     val latestOnInput by rememberUpdatedState(onInput)
     // 已经处理过的 touchResetKey；第一次组合时的值不触发。
@@ -36,6 +37,7 @@ fun ProjectionSurface(
         update = { view ->
             view.fullScreen = fullScreen
             view.immersive = immersive
+            view.hideDock = hideDock
             view.setVideoSize(videoWidth, videoHeight)
             view.attachDecoder(decoder)
             if (appliedReset[0] != touchResetKey) {

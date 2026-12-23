@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.platform.media
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class VideoViewportTest {
 
@@ -62,6 +63,28 @@ class VideoViewportTest {
         assertEquals(0, vp.videoX(Float.NaN))
         assertEquals(50f, vp.distanceOutside(370f, 500f))
         assertEquals(5f, vp.distanceOutside(417f, -4f), "角上按直线距离：3-4-5")
+    }
+
+    @Test
+    fun hideDockCropsLeftAndStretchesToFillView() {
+        // 1920×720 隐藏 8% 左侧 Dock：可见列从 153 开始，剩下 1767 列横向拉伸铺满 1920 宽。
+        val vp = VideoViewport(1920, 720, 1920, 720, cropLeftFraction = 0.08f, stretch = true)
+        assertEquals(153, vp.sourceLeft)
+        assertEquals(listOf(0, 0, 1920, 720), listOf(vp.left, vp.top, vp.width, vp.height))
+        assertEquals(153, vp.videoX(0f), "隐藏 Dock 后视图最左对应视频第 153 列")
+        assertEquals(1919, vp.videoX(1919f))
+        assertEquals(1036, vp.videoX(960f))
+        // 显示完整帧的 Surface 往左超出一截（多出被裁掉的 8%），宽度按同一比例放大。
+        assertEquals(-166, vp.surfaceLeft)
+        assertEquals(2086, vp.surfaceWidth)
+    }
+
+    @Test
+    fun hideDockWithoutStretchFitsCroppedAspect() {
+        val vp = VideoViewport(1920, 1080, 1920, 720, cropLeftFraction = 0.08f, stretch = false)
+        assertEquals(153, vp.sourceLeft)
+        assertEquals(1920, vp.width)
+        assertEquals(782, vp.height, "裁掉左边后画面更宽，等比放进 16:9 视图宽度占满、上下黑边更大")
     }
 
     @Test

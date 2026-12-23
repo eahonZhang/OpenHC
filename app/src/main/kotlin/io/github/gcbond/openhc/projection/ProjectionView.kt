@@ -71,6 +71,21 @@ class ProjectionView @JvmOverloads constructor(
     private var videoHeight = 0
     private var barsHidden = false
 
+    /**
+     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [DOCK_CROP_RATIO] 裁掉，剩下的直接拉伸铺满视图。
+     * 改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post）。
+     */
+    var hideDock: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                post { requestLayout() }
+            } else {
+                requestLayout()
+            }
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
@@ -151,16 +166,24 @@ class ProjectionView @JvmOverloads constructor(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val viewport = viewportFor(measuredWidth, measuredHeight) ?: return
         surfaceView.measure(
-            MeasureSpec.makeMeasureSpec(viewport.width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(viewport.surfaceWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(viewport.height, MeasureSpec.EXACTLY),
         )
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        // 显示画面的 Surface 摆在等比缩放后的矩形里，触摸按同一个矩形换算。
+        // 显示完整视频帧的 Surface 摆在 viewport 算好的位置（隐藏 Dock 时往左超出视图，由父容器裁掉被裁的那一截），
+        // 触摸按可见部分（viewport）换算。
         val viewport = viewportFor(right - left, bottom - top)
-        if (viewport != null) surfaceView.layout(viewport.left, viewport.top, viewport.right, viewport.bottom)
+        if (viewport != null) {
+            surfaceView.layout(
+                viewport.surfaceLeft,
+                viewport.top,
+                viewport.surfaceLeft + viewport.surfaceWidth,
+                viewport.bottom,
+            )
+        }
         deliver(touchMapper.setViewport(viewport))
     }
 
@@ -208,7 +231,11 @@ class ProjectionView @JvmOverloads constructor(
 
     private fun viewportFor(width: Int, height: Int): VideoViewport? =
         if (width > 0 && height > 0 && videoWidth > 0 && videoHeight > 0) {
-            VideoViewport(width, height, videoWidth, videoHeight)
+            if (hideDock) {
+                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = DOCK_CROP_RATIO, stretch = true)
+            } else {
+                VideoViewport(width, height, videoWidth, videoHeight)
+            }
         } else {
             null
         }
@@ -246,5 +273,8 @@ class ProjectionView @JvmOverloads constructor(
     private companion object {
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
+
+        /** HiCar 左侧 Dock 栏占视频宽度的比例（1920 宽约 154 像素）。隐藏时按它裁掉左侧。 */
+        const val DOCK_CROP_RATIO = 0.08f
     }
 }

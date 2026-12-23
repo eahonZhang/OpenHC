@@ -44,6 +44,14 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_FULL_SCREEN, true)
         set(value) = prefs.edit { putBoolean(KEY_FULL_SCREEN, value) }
 
+    /**
+     * 投屏时隐藏 HiCar 左侧 Dock 栏：裁掉画面最左边那一截并拉伸剩下的画面（投屏页左侧按钮切换）。
+     * 只影响显示，不改手机画面和解码分辨率；默认关。
+     */
+    var hideDock: Boolean
+        get() = prefs.getBoolean(KEY_HIDE_DOCK, false)
+        set(value) = prefs.edit { putBoolean(KEY_HIDE_DOCK, value) }
+
     /** 界面用深色（默认）还是浅色：页面顶上的太阳 / 月亮切换。 */
     var darkTheme: Boolean
         get() = prefs.getBoolean(KEY_DARK_THEME, true)
@@ -63,5 +71,6 @@ class AppSettings(context: Context) {
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_DARK_THEME = "dark_theme"
+        const val KEY_HIDE_DOCK = "hide_dock"
     }
 }

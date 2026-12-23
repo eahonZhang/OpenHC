@@ -41,6 +41,7 @@ import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
+import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
@@ -372,6 +373,7 @@ class FloatingProjectionService : Service() {
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
             immersive = false
+            hideDock = AppSettings(this@FloatingProjectionService).hideDock
             onInput = { input -> deliverInput(input) }
         }
         projectionView = projection

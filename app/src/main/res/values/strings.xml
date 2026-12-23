@@ -104,6 +104,8 @@
 
     <!-- 投屏页 -->
     <string name="projection_waiting_frame">正在等待手机画面…</string>
+    <string name="projection_dock_collapse">收起左侧栏</string>
+    <string name="projection_dock_expand">展开左侧栏</string>
     <string name="projection_decoder_problem">解码器不可用：%1$s</string>
 
     <!-- 设置 -->
