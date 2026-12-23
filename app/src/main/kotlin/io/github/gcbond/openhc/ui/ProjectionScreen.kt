@@ -102,9 +102,10 @@ internal fun ProjectionScreen(
             Text(
                 stringResource(R.string.projection_decoder_problem, it),
                 color = Color.White,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp)
+                    .align(Alignment.TopCenter)
+                    .padding(start = 76.dp, end = 112.dp, top = 12.dp)
                     .background(Color(0xAA000000))
                     .padding(8.dp),
             )

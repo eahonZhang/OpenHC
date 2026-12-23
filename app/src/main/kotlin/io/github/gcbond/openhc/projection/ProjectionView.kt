@@ -19,6 +19,7 @@ import io.github.gcbond.openhc.platform.media.TouchMapper
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.platform.media.VideoViewport
 import io.github.gcbond.openhc.platform.media.onMotionEvent
+import io.github.gcbond.openhc.settings.AppSettings
 
 /**
  * 投屏视图：按视频宽高比显示解码出来的手机画面（居中、黑边），把触摸换算成发给手机的 [HiSightInput]。
@@ -72,19 +73,27 @@ class ProjectionView @JvmOverloads constructor(
     private var barsHidden = false
 
     /**
-     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [DOCK_CROP_RATIO] 裁掉，剩下的直接拉伸铺满视图。
-     * 改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post）。
+     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropRatio] 裁掉，剩下的直接拉伸铺满视图。
+     * 改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post 回主线程再改）。
      */
     var hideDock: Boolean = false
         set(value) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                post { hideDock = value }
+                return
+            }
             if (field == value) return
             field = value
-            if (Looper.myLooper() != Looper.getMainLooper()) {
-                post { requestLayout() }
-            } else {
-                requestLayout()
-            }
+            requestLayout()
         }
+
+    /**
+     * Dock 栏占视频宽度的比例：基准 [DOCK_CROP_RATIO] 是界面大小 100% 时的测量值，文字/图标按 dp 排版，
+     * 设置里「界面大小」缩小（声明 DPI 乘百分比）后 Dock 的像素宽度按同一比例变窄，这里跟着缩。
+     */
+    private val dockCropRatio: Float by lazy {
+        DOCK_CROP_RATIO * AppSettings(context).uiScalePercent / 100f
+    }
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -232,7 +241,7 @@ class ProjectionView @JvmOverloads constructor(
     private fun viewportFor(width: Int, height: Int): VideoViewport? =
         if (width > 0 && height > 0 && videoWidth > 0 && videoHeight > 0) {
             if (hideDock) {
-                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = DOCK_CROP_RATIO, stretch = true)
+                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropRatio, stretch = true)
             } else {
                 VideoViewport(width, height, videoWidth, videoHeight)
             }
@@ -274,7 +283,7 @@ class ProjectionView @JvmOverloads constructor(
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
 
-        /** HiCar 左侧 Dock 栏占视频宽度的比例（1920 宽约 154 像素）。隐藏时按它裁掉左侧。 */
+        /** HiCar 左侧 Dock 栏占视频宽度的比例（界面大小 100%、1920 宽时约 154 像素）。隐藏时按它裁掉左侧。 */
         const val DOCK_CROP_RATIO = 0.08f
     }
 }

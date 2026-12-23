@@ -2,6 +2,7 @@ package io.github.gcbond.openhc
 
 import android.app.Application
 import android.content.IntentFilter
+import android.os.Build
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.Phase
@@ -60,14 +61,17 @@ class OpenHcApp : Application() {
         // 一启动就开始记自己的日志（「设置 → 诊断 → 导出诊断日志」用），越早越能把启动过程记全。
         LogRecorder.start(this)
         registerActivityLifecycleCallbacks(uiVisibility)
-        // 悬浮投屏的外部命令（迪粉桌面/悬浮版高德的 showmap / closemap 广播）：进程活着就动态收，隐式广播也能到。
-        val floatingFilter = IntentFilter().apply { FloatingCommandReceiver.ACTIONS.forEach { addAction(it) } }
-        ContextCompat.registerReceiver(
-            this,
-            FloatingCommandReceiver(),
-            floatingFilter,
-            ContextCompat.RECEIVER_EXPORTED,
-        )
+        // 悬浮投屏的外部命令（迪粉桌面/悬浮版高德的 showmap / closemap 广播）：安卓 8+ Manifest 接收器收不到
+        // 隐式广播，所以进程活着时动态注册一份；8 以下静态接收器已经能收到，不重复注册免得同一条命令处理两次。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val floatingFilter = IntentFilter().apply { FloatingCommandReceiver.ACTIONS.forEach { addAction(it) } }
+            ContextCompat.registerReceiver(
+                this,
+                FloatingCommandReceiver(),
+                floatingFilter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {
             wireless.onWiredChanged()

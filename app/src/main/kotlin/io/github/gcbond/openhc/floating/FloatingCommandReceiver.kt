@@ -12,18 +12,18 @@ import android.content.Intent
  *
  * 迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc` 后，回到桌面时就会按它自己的悬浮地图区域发这套广播，
  * OpenHC 的画面就落在桌面留好的固定位置，和悬浮版高德一样；不需要悬浮窗上有任何边框、标题条或按钮。
- * 另外也接受本应用自己的 SHOW_FLOAT / CLOSE_FLOAT（adb 调试或以后做快捷方式用）。
  *
- * 同时声明在 Manifest（收定向广播，进程没起也能收到）并在 OpenHcApp 里动态注册（收隐式广播，安卓 8+ 的 Manifest
- * 接收器收不到隐式广播）。重复收到同一个命令没有副作用：服务里按「已经在跑就直接改窗口位置」处理。
+ * 接收器必须导出才能收到外部应用的广播，所以只暴露兼容高德协议必需的两个 action，不再暴露本应用自己的调试广播
+ * （减少任意应用控制悬浮窗的入口）。Manifest 里声明一份收定向/拉起进程的广播；安卓 8+ 的隐式广播
+ * Manifest 接收器收不到，由 OpenHcApp 在 8+ 上再动态注册一份（8 以下只靠 Manifest，避免同一条命令处理两次）。
  */
 class FloatingCommandReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         when (action) {
-            ACTION_SHOW_MAP, ACTION_SHOW_FLOAT -> FloatingProjectionService.onShowCommand(context, intent)
-            ACTION_CLOSE_MAP, ACTION_CLOSE_FLOAT -> FloatingProjectionService.onCloseCommand(context)
+            ACTION_SHOW_MAP -> FloatingProjectionService.onShowCommand(context, intent)
+            ACTION_CLOSE_MAP -> FloatingProjectionService.onCloseCommand(context)
         }
     }
 
@@ -32,10 +32,6 @@ class FloatingCommandReceiver : BroadcastReceiver() {
         const val ACTION_SHOW_MAP = "com.autonavi.plus.showmap"
         const val ACTION_CLOSE_MAP = "com.autonavi.plus.closemap"
 
-        /** 本应用自己的命令（adb 调试、以后做快捷方式用）。 */
-        const val ACTION_SHOW_FLOAT = "io.github.gcbond.openhc.action.SHOW_FLOAT"
-        const val ACTION_CLOSE_FLOAT = "io.github.gcbond.openhc.action.CLOSE_FLOAT"
-
-        val ACTIONS = arrayOf(ACTION_SHOW_MAP, ACTION_CLOSE_MAP, ACTION_SHOW_FLOAT, ACTION_CLOSE_FLOAT)
+        val ACTIONS = arrayOf(ACTION_SHOW_MAP, ACTION_CLOSE_MAP)
     }
 }

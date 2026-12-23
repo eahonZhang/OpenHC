@@ -41,7 +41,6 @@ import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
-import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
@@ -128,10 +127,13 @@ class FloatingProjectionService : Service() {
         }
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         screen = DeviceInfo.screen(this)
-        fixedRect = (pendingRect ?: loadSavedRect(this))?.let { clampRect(Rect(it)) }
+        val pending = pendingRect
         pendingRect = null
+        fixedRect = (pending ?: loadSavedRect(this))?.let { clampRect(Rect(it)) }
         setupWindow()
         if (windowAdded) {
+            // 外部 showmap 带来的矩形，等窗口真的加上并夹进屏幕后才记为固定位置（加不上就不污染下次）。
+            if (pending != null) fixedRect?.let { saveRect(this, it) }
             observe()
         } else {
             stopSelf()
@@ -179,7 +181,7 @@ class FloatingProjectionService : Service() {
         super.onConfigurationChanged(newConfig)
         // 旋转、DPI 变化：刷新缓存的屏幕参数，把窗口拉回屏幕内。
         screen = DeviceInfo.screen(this)
-        fixedRect?.let { clampRect(it) }
+        fixedRect = fixedRect?.let { clampRect(it) }
         params?.let { applyRect(it) }
     }
 
@@ -193,12 +195,8 @@ class FloatingProjectionService : Service() {
         }
         val p = params ?: return
         val target = fixedRect ?: dockRect(currentVideo)
-        p.x = target.left
-        p.y = target.top
-        p.width = target.width()
-        p.height = target.height()
         Log.i(TAG, "外部命令定位悬浮窗：${target.left},${target.top} ${target.width()}x${target.height()}")
-        applyLayout()
+        applyRect(p)
     }
 
     // ---- 前台服务与通知 ----
@@ -372,8 +370,8 @@ class FloatingProjectionService : Service() {
     private fun buildContent(): FrameLayout {
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
+            // 也不启用 hideDock：悬浮窗本身没有展开按钮，且负坐标的 SurfaceView 依赖窗口边界裁剪，不在这里冒险。
             immersive = false
-            hideDock = AppSettings(this@FloatingProjectionService).hideDock
             onInput = { input -> deliverInput(input) }
         }
         projectionView = projection
@@ -446,9 +444,14 @@ class FloatingProjectionService : Service() {
         return Rect(left, top, left + width, top + height)
     }
 
-    /** 按当前 fixedRect / 默认停靠重算并应用窗口参数。 */
+    /** 按当前 fixedRect / 默认停靠重算并应用窗口参数；和当前参数一样就不重复 updateViewLayout。 */
     private fun applyRect(p: WindowManager.LayoutParams) {
         val target = fixedRect ?: dockRect(currentVideo)
+        if (p.x == target.left && p.y == target.top &&
+            p.width == target.width() && p.height == target.height()
+        ) {
+            return
+        }
         p.x = target.left
         p.y = target.top
         p.width = target.width()
@@ -530,6 +533,10 @@ class FloatingProjectionService : Service() {
                 }
                 return false
             }
+            // 应用内入口按默认右侧停靠启动：清掉上次外部（迪粉桌面）留下的固定矩形；
+            // 回到桌面后迪粉桌面再发 showmap 时会重新定位并记住。
+            clearSavedRect(context)
+            pendingRect = null
             return try {
                 Log.i(TAG, "启动悬浮投屏服务")
                 ContextCompat.startForegroundService(context, Intent(context, FloatingProjectionService::class.java))
@@ -554,11 +561,17 @@ class FloatingProjectionService : Service() {
             requestShow(context.applicationContext, rect)
         }
 
-        private fun requestShow(app: Context, rect: Rect?) {
-            if (rect != null) saveRect(app, rect)
+        private fun requestShow(context: Context, rect: Rect?) {
             val service = current
             if (service != null) {
                 service.showFromCommand(rect)
+                return
+            }
+            val app = context.applicationContext as? OpenHcApp ?: return
+            // 迪粉桌面可能在没投屏时也发 showmap：没连接在投屏就别保存位置、别硬起前台服务
+            // （安卓 12+ 后台启动会被拒，短暂挂一条通知又立刻 stopSelf 也没意义）。
+            if (!hasProjecting(app)) {
+                Log.i(TAG, "收到 showmap 但当前没有连接在投屏，忽略")
                 return
             }
             pendingRect = rect ?: loadSavedRect(app)
@@ -573,6 +586,11 @@ class FloatingProjectionService : Service() {
                 Log.e(TAG, "收到 showmap 但起不了悬浮服务", e)
             }
         }
+
+        /** 有线或无线有一路正在投屏。无线控制器还没建时不可能在无线投屏，不去触发它的懒初始化。 */
+        private fun hasProjecting(app: OpenHcApp): Boolean =
+            app.connection.state.value.phase == Phase.PROJECTING ||
+                app.wirelessIfCreated?.state?.value?.phase == WirelessPhase.PROJECTING
 
         /** 外部 closemap：收起悬浮窗。 */
         fun onCloseCommand(context: Context) {
@@ -609,6 +627,12 @@ class FloatingProjectionService : Service() {
                 .putInt(KEY_Y, rect.top)
                 .putInt(KEY_W, rect.width())
                 .putInt(KEY_H, rect.height())
+                .apply()
+        }
+
+        private fun clearSavedRect(context: Context) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(KEY_X).remove(KEY_Y).remove(KEY_W).remove(KEY_H)
                 .apply()
         }
 
