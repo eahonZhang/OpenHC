@@ -239,11 +239,12 @@ internal fun Line(text: String, color: Color) {
     )
 }
 
-/** 无线连接中的按钮：投屏时「回到投屏画面」，加上「停止」。 */
+/** 无线连接中的按钮：投屏时「回到投屏画面」和「悬浮投屏」，加上「停止」。 */
 @Composable
-internal fun WirelessActiveButtons(state: WirelessUiState, actions: WirelessActions) {
+internal fun WirelessActiveButtons(state: WirelessUiState, actions: WirelessActions, onStartFloating: (() -> Unit)? = null) {
     if (state.phase == WirelessPhase.PROJECTING) {
         PillButton(stringResource(R.string.action_show_projection), actions.onShowProjection)
+        onStartFloating?.let { PillButton(stringResource(R.string.floating_open), it, primary = false) }
     }
     PillButton(
         stringResource(R.string.action_stop),

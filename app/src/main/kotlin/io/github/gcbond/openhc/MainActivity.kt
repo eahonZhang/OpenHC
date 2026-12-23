@@ -752,6 +752,7 @@ private fun AppRoot(
                 }
             },
             onOpenSettings = openSettings,
+            onStartFloating = { FloatingProjectionService.startOrGuide(context) },
         )
         }
         Screen.SETTINGS -> {
