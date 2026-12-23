@@ -2,14 +2,15 @@ package io.github.gcbond.openhc.floating
 
 import android.Manifest
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -18,7 +19,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -39,8 +39,10 @@ import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
+import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.wireless.WirelessPhase
+import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,24 +52,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * 悬浮投屏：把投屏画面放进一个系统悬浮窗（TYPE_APPLICATION_OVERLAY），悬浮在车机桌面或其他应用之上，
- * 触摸直接回控手机。需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限，入口在投屏页右上角 / 首页连接卡。
+ * 悬浮投屏：把投屏画面放进一个**没有任何边框、标题条或按钮**的系统悬浮窗（TYPE_APPLICATION_OVERLAY），
+ * 触摸直接回控手机。需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限。
  *
- * 为什么是前台服务：悬浮窗的意义就是盖在别的应用上，这时 OpenHC 自己已经退到后台；普通后台服务在安卓 8+
- * 回到后台后很快会被系统收掉，窗口就跟着没了。所以和 ConnectionService 一样进前台（connectedDevice 类型），
- * 通知里显示「正在悬浮投屏」。连接期间本来就有连接的前台服务在，进程不会被杀。
+ * 位置和大小：
+ * - 外部命令（迪粉桌面/魔改高德的 `com.autonavi.plus.showmap` 广播）带了 x/y/w/h 时，窗口就摆在那个矩形里——
+ *   把迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc`，桌面就会把留好的固定位置发过来，
+ *   和悬浮版高德一样自动停靠，并记住这个矩形；`closemap` 时收起。
+ * - 没收到过矩形时（应用内按钮直接开）默认贴右侧停靠（屏宽 62%，按画面比例算高，垂直居中）。
  *
- * 窗口挂在 Service 的 Context 上，不依赖任何 Activity，MainActivity 退到后台、被桌面盖住都不影响。
+ * 为什么是前台服务：悬浮窗要长期盖在桌面/别的应用上，此时 OpenHC 已经退到后台，普通后台服务在安卓 8+
+ * 很快会被系统收掉。和 ConnectionService 一样进前台（connectedDevice 类型），通知栏挂一条「正在悬浮投屏」，
+ * 通知里的「收回画面」可以直接收起（悬浮窗本身没有按钮，收起还能走通知、应用内占位页「收回画面」、
+ * 断连自动收起，或外部 closemap 广播）。
  *
  * 画面来源和投屏页同一套调度（进程内唯一的 ConnectionController / WirelessController）：
- * 解码器是同一个 VideoDecoder，SurfaceView 的 Surface 谁后挂谁拿到输出（见 ProjectionView.replaceSurfaceListener），
- * 所以打开悬浮窗时窗口自动接管画面，关掉后投屏页重新挂上即可恢复，不需要重连。
+ * 解码器是同一个 VideoDecoder，SurfaceView 的 Surface 谁后挂谁拿到输出，所以打开悬浮窗时窗口自动接管画面，
+ * 关掉后投屏页重新挂上即可恢复，不需要重连。
  *
- * 窗口尺寸按手机画面的宽高比算（画布 = 车机整屏比例，见 DisplayPlan），画面区铺满窗口、没有内部黑边；
- * 视频尺寸变化（如清晰度协商）时窗口高度跟着调。拖动、换大小都在顶部那条小控制条上。
- *
- * 已知限制：窗口不取焦点（FLAG_NOT_FOCUSABLE），音量键等按键事件留给车机系统，不回控手机——
- * 悬浮时方向盘/媒体键的转发只在 MainActivity 在前台时有效。
+ * 已知限制：窗口不取焦点（FLAG_NOT_FOCUSABLE），音量键等按键事件留给车机系统，不回控手机。
  */
 class FloatingProjectionService : Service() {
 
@@ -79,30 +82,32 @@ class FloatingProjectionService : Service() {
     private var waitingText: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var windowAdded = false
-    private var sizeRatioIndex = DEFAULT_SIZE_INDEX
     private var inForeground = false
 
-    /** 缓存的屏幕参数：拖动、换大小、贴边都要用，旋转时刷新。 */
+    /** 缓存的屏幕参数：算位置、贴边、旋转时刷新。 */
     private var screen: ScreenSpec? = null
+
+    /** 外部指定的固定矩形（迪粉桌面/高德协议传来的，或上次记住的）。null 时用右侧默认停靠。 */
+    private var fixedRect: Rect? = null
 
     /** 当前悬浮的是哪种连接。无线的优先，和首页投屏页的选择一致（见 MainActivity.AppRoot）。 */
     private enum class Source { WIRED, WIRELESS }
 
     private var source: Source? = null
     private var wiredState = ConnectionUiState()
-    private var wirelessState: io.github.gcbond.openhc.wireless.WirelessUiState? = null
-    private var wiredDecoder: io.github.gcbond.openhc.platform.media.VideoDecoder? = null
-    private var wirelessDecoder: io.github.gcbond.openhc.platform.media.VideoDecoder? = null
+    private var wirelessState: WirelessUiState? = null
+    private var wiredDecoder: VideoDecoder? = null
+    private var wirelessDecoder: VideoDecoder? = null
     private var wiredTouchResets = 0
     private var wirelessTouchResets = 0
 
     /** 已经绑在悬浮窗视图上的解码器：只有换了才重新 attach / 重声明 Surface。 */
-    private var boundDecoder: io.github.gcbond.openhc.platform.media.VideoDecoder? = null
+    private var boundDecoder: VideoDecoder? = null
 
     /** 已经处理过的 touchResets 计数：换一次连接清空，新连接的第一次也照常对齐。 */
     private var appliedReset: Int? = null
 
-    /** 当前视频尺寸（声明给手机的画布）：换窗口大小时按它保持宽高比。 */
+    /** 当前视频尺寸：默认停靠时按它算窗口高度。 */
     private var currentVideo: Pair<Int, Int>? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -112,6 +117,7 @@ class FloatingProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        current = this
         runningFlow.value = true
         createChannel()
         // 用 startForegroundService 起的服务必须先尽快进前台，后面加窗口失败也来得及收尾。
@@ -121,6 +127,8 @@ class FloatingProjectionService : Service() {
         }
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         screen = DeviceInfo.screen(this)
+        fixedRect = (pendingRect ?: loadSavedRect(this))?.let { clampRect(Rect(it)) }
+        pendingRect = null
         setupWindow()
         if (windowAdded) {
             observe()
@@ -130,12 +138,17 @@ class FloatingProjectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 已经在跑了：重复点入口不重复建窗口。
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // 已经在跑了：外部命令带来的新位置在 requestShow 里实时改；重复启动不重复建窗口。
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         Log.i(TAG, "悬浮投屏结束：${if (windowAdded) "有窗口" else "没有窗口"}，当前来源 $source")
+        if (current === this) current = null
         scope.cancel()
         for (r in reasserts) mainHandler.removeCallbacks(r)
         reasserts.clear()
@@ -161,11 +174,30 @@ class FloatingProjectionService : Service() {
         super.onDestroy()
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // 旋转、DPI 变化：刷新缓存的屏幕参数，把窗口拉回屏幕内。
         screen = DeviceInfo.screen(this)
-        params?.let { clamp(it); applyLayout() }
+        fixedRect?.let { clampRect(it) }
+        params?.let { applyRect(it) }
+    }
+
+    // ---- 外部命令（迪粉桌面 / 高德悬浮协议） ----
+
+    /** 收到 showmap：有窗口就当场挪过去，没窗口就起服务。 */
+    private fun showFromCommand(rect: Rect?) {
+        if (rect != null) {
+            fixedRect = clampRect(Rect(rect))
+            saveRect(this, fixedRect!!)
+        }
+        val p = params ?: return
+        val target = fixedRect ?: dockRect(currentVideo)
+        p.x = target.left
+        p.y = target.top
+        p.width = target.width()
+        p.height = target.height()
+        Log.i(TAG, "外部命令定位悬浮窗：${target.left},${target.top} ${target.width()}x${target.height()}")
+        applyLayout()
     }
 
     // ---- 前台服务与通知 ----
@@ -188,12 +220,24 @@ class FloatingProjectionService : Service() {
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
     }
 
+    private fun stopPendingIntent(): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        return PendingIntent.getService(
+            this,
+            1,
+            Intent(this, FloatingProjectionService::class.java).setAction(ACTION_STOP),
+            flags,
+        )
+    }
+
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.floating_notification_title))
             .setContentText(getString(R.string.floating_notification_text))
             .setContentIntent(AppIntents.openApp(this))
+            .addAction(0, getString(R.string.floating_notification_stop), stopPendingIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -208,11 +252,9 @@ class FloatingProjectionService : Service() {
 
     private fun observe() {
         val app = application as OpenHcApp
-        // 无线调度在这里第一次被摸到就会建出来（MainActivity 平时也这么用），建它的代价就是几个对象，放心直接读。
         val wireless = app.wireless
-        // 先把当前状态读出来，不要等收流的第一条：
-        // 收集是按顺序启动的，有线状态（IDLE）先到、无线状态还没到的时候 refresh() 会以为「没有连接在投屏」，
-        // 直接 stopSelf()，悬浮窗一闪就没了。所以先同步填好两边的当前值再统一 refresh 一次。
+        // 先把当前状态同步读出来再统一 refresh：收集协程按顺序启动时，有线第一条（IDLE）先到而无线还没到，
+        // 曾把「没有任何连接在投屏」误判成没人投屏、刚建好的窗口马上被 stopSelf（一闪就消失）。
         wiredState = app.connection.state.value
         wiredDecoder = app.connection.decoder.value
         wiredTouchResets = app.connection.touchResets.value
@@ -235,7 +277,7 @@ class FloatingProjectionService : Service() {
         val wireless = wirelessState
         val newSource: Source
         val ui: ConnectionUiState
-        val decoder: io.github.gcbond.openhc.platform.media.VideoDecoder?
+        val decoder: VideoDecoder?
         if (wireless != null && wireless.phase == WirelessPhase.PROJECTING) {
             newSource = Source.WIRELESS
             ui = wireless.projection
@@ -265,19 +307,14 @@ class FloatingProjectionService : Service() {
 
     /**
      * 把 [decoder] 绑到悬浮窗的 [ProjectionView] 上，再把当前 Surface 重新声明一遍所有权。
-     *
-     * 为什么要多发一次：投屏页和这里共用同一个解码器，投屏页的视图离开组合、Surface 被销毁时都会给解码器发
-     * 「Surface 没了」（见 ProjectionView.replaceSurfaceListener / surfaceDestroyed）。打开悬浮窗时投屏页刚好
-     * 换成占位页，两边的事件时序在主线程上交错，谁后发谁顶掉前面的。绑定后再发一次 pushSurface，
-     * 只要悬浮窗自己的 Surface 还在，解码器的输出一定落回这里；延迟 600ms 再补一次，兜住慢车机上
-     * 投屏页销毁事件晚到的情况。没有 Surface 时 pushSurface 什么都不做，等 surfaceCreated 自然接上。
+     * 投屏页和这里共用同一个解码器，投屏页的 Surface 销毁事件可能晚一步才发「Surface 没了」，
+     * 绑定后再补声明几次，确保输出落在悬浮窗这边（见 ProjectionView.pushSurface）。
      */
-    private fun bindDecoder(decoder: io.github.gcbond.openhc.platform.media.VideoDecoder?) {
+    private fun bindDecoder(decoder: VideoDecoder?) {
         val view = projectionView ?: return
         boundDecoder = decoder
         view.attachDecoder(decoder)
         view.pushSurface()
-        // 投屏页的视图离开组合时可能晚一步才发「Surface 没了」：隔一小会儿再声明几次，确保回到悬浮窗这边。
         for (r in reasserts) mainHandler.removeCallbacks(r)
         reasserts.clear()
         for (delay in REASSERT_DELAYS_MS) {
@@ -298,18 +335,15 @@ class FloatingProjectionService : Service() {
         projectionView?.resetTouches()
     }
 
-    // ---- 窗口：尺寸、拖动、换大小 ----
-
-    private fun barHeightPx(): Int = dp(BAR_HEIGHT_DP)
+    // ---- 窗口：无边框无按钮，直接画画面 ----
 
     private fun setupWindow() {
         val screen = this.screen ?: DeviceInfo.screen(this)
-        val width = (screen.width * SIZE_RATIOS[sizeRatioIndex]).toInt()
-        val type = overlayType()
+        val rect = fixedRect ?: dockRect(currentVideo)
         params = WindowManager.LayoutParams(
-            width,
-            width * 9 / 16 + barHeightPx(), // 视频尺寸没来之前的占位（16:9），来了以后按真实宽高比调。
-            type,
+            rect.width(),
+            rect.height(),
+            overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -317,14 +351,14 @@ class FloatingProjectionService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(MARGIN_DP)
-            y = dp(MARGIN_DP)
+            x = rect.left
+            y = rect.top
         }
         root = buildContent()
         try {
             windowManager?.addView(root, params)
             windowAdded = true
-            Log.i(TAG, "悬浮窗已添加：${params?.width}x${params?.height}，屏幕 ${screen.width}x${screen.height}")
+            Log.i(TAG, "悬浮窗已添加：${rect.left},${rect.top} ${rect.width()}x${rect.height()}，屏幕 ${screen.width}x${screen.height}，固定矩形=${fixedRect != null}")
         } catch (e: RuntimeException) {
             // 权限被系统在运行时撤掉、车机 ROM 拦截等。报日志并退出，投屏页还在，画面不受影响。
             Log.e(TAG, "加不上悬浮窗", e)
@@ -333,58 +367,8 @@ class FloatingProjectionService : Service() {
         }
     }
 
+    /** 悬浮窗内容只有画面（和首帧前的等待提示）：没有边框、圆角、标题条、按钮。 */
     private fun buildContent(): FrameLayout {
-        val barHeight = barHeightPx()
-
-        // 顶部控制条：拖动移动窗口；右边「换大小」和「关闭」两个按钮自己消费点击，不影响拖动。
-        val bar = FrameLayout(this).apply { setBackgroundColor(0xDD101418.toInt()) }
-        val label = TextView(this).apply {
-            text = getString(R.string.floating_overlay_label)
-            setTextColor(0xFFF0F3F7.toInt())
-            textSize = 12f
-        }
-        bar.addView(
-            label,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.START or Gravity.CENTER_VERTICAL,
-            ).apply { marginStart = dp(12) },
-        )
-        val sizeButton = TextView(this).apply {
-            text = "▭"
-            setTextColor(0xFFF0F3F7.toInt())
-            textSize = 14f
-            gravity = Gravity.CENTER
-            contentDescription = getString(R.string.floating_size_toggle)
-        }
-        sizeButton.setOnClickListener { cycleSize() }
-        bar.addView(
-            sizeButton,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.END,
-            ).apply { marginEnd = dp(44) },
-        )
-        val closeButton = TextView(this).apply {
-            text = "✕"
-            setTextColor(0xFFF0F3F7.toInt())
-            textSize = 14f
-            gravity = Gravity.CENTER
-            contentDescription = getString(R.string.floating_stop)
-        }
-        closeButton.setOnClickListener { stopSelf() }
-        bar.addView(
-            closeButton,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.END,
-            ).apply { marginEnd = dp(4) },
-        )
-        bar.setOnTouchListener(dragListener())
-
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
             immersive = false
@@ -396,30 +380,23 @@ class FloatingProjectionService : Service() {
             text = getString(R.string.floating_waiting)
             setTextColor(Color.WHITE)
             textSize = 14f
-            setBackgroundColor(0x99000000.toInt())
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(0x66000000.toInt())
+            setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         waitingText = waiting
 
-        val view = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.BLACK)
-                cornerRadius = dp(14).toFloat()
-            }
-            clipToOutline = true
+        return FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(projection, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(
+                waiting,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
         }
-        // 画面在控制条下面铺满剩余区域（窗口高度 = 视频高度 + 控制条高度，画面区比例和视频一致，没有黑边）。
-        view.addView(
-            projection,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                .apply { topMargin = barHeight },
-        )
-        view.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barHeight))
-        view.addView(
-            waiting,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-        )
-        return view
     }
 
     /** 悬浮窗里的触摸交给当前来源的调度，换算成回控事件发给手机。没有来源时丢弃。 */
@@ -432,70 +409,49 @@ class FloatingProjectionService : Service() {
         }
     }
 
-    private fun dragListener() = object : View.OnTouchListener {
-        private var downRawX = 0f
-        private var downRawY = 0f
-        private var startX = 0
-        private var startY = 0
-
-        override fun onTouch(v: View, event: MotionEvent): Boolean {
-            val p = params ?: return false
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    startX = p.x
-                    startY = p.y
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    p.x = startX + (event.rawX - downRawX).toInt()
-                    p.y = startY + (event.rawY - downRawY).toInt()
-                    clamp(p)
-                    applyLayout()
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
-            }
-            return false
-        }
-    }
-
-    /** 「▭」按钮：三档大小循环。宽变了按当前视频比例重算高，位置拉回屏幕内。 */
-    private fun cycleSize() {
-        val p = params ?: return
-        sizeRatioIndex = (sizeRatioIndex + 1) % SIZE_RATIOS.size
-        val screen = this.screen ?: DeviceInfo.screen(this)
-        p.width = (screen.width * SIZE_RATIOS[sizeRatioIndex]).toInt()
-        val video = currentVideo
-        p.height = if (video != null && video.first > 0) {
-            (p.width * video.second.toDouble() / video.first).toInt().coerceAtLeast(1) + barHeightPx()
-        } else {
-            p.width * 9 / 16 + barHeightPx()
-        }
-        clamp(p)
-        applyLayout()
-    }
-
-    /** 视频尺寸变化：视图内部同步一份（触摸换算用），窗口高度也按宽高比跟着调，避免窗口里出黑边。 */
+    /** 视频尺寸变化：视图内部同步一份（触摸换算用）；没有外部固定矩形时按比例重算默认停靠窗口高度。 */
     private fun updateVideoSize(width: Int, height: Int) {
         projectionView?.setVideoSize(width, height)
         if (width <= 0 || height <= 0) return
         currentVideo = width to height
+        if (fixedRect != null) return
         val p = params ?: return
-        val newHeight = (p.width * height.toDouble() / width).toInt().coerceAtLeast(1) + barHeightPx()
-        if (newHeight != p.height) {
-            p.height = newHeight
-            clamp(p)
-            applyLayout()
-        }
+        applyRect(p)
     }
 
-    /** 把窗口位置钳回屏幕内，免得拖到看不见的地方找不回来。 */
-    private fun clamp(p: WindowManager.LayoutParams) {
+    /** 默认停靠：贴右侧，宽 = 屏宽 62%，高按画面比例（不知道视频时按 16:9），垂直居中。 */
+    private fun dockRect(video: Pair<Int, Int>?): Rect {
         val screen = this.screen ?: DeviceInfo.screen(this)
-        p.x = p.x.coerceIn(0, (screen.width - p.width).coerceAtLeast(0))
-        p.y = p.y.coerceIn(0, (screen.height - p.height).coerceAtLeast(0))
+        val width = (screen.width * DOCK_WIDTH_RATIO).toInt().coerceAtLeast(1)
+        val height = if (video != null && video.first > 0 && video.second > 0) {
+            (width.toDouble() * video.second / video.first).toInt().coerceAtLeast(1)
+        } else {
+            width * 9 / 16
+        }.coerceAtMost(screen.height)
+        val margin = dp(MARGIN_DP)
+        val left = (screen.width - width - margin).coerceAtLeast(0)
+        val top = ((screen.height - height) / 2).coerceAtLeast(0)
+        return Rect(left, top, left + width, top + height)
+    }
+
+    /** 把外部矩形钳进屏幕。 */
+    private fun clampRect(rect: Rect): Rect {
+        val screen = this.screen ?: DeviceInfo.screen(this)
+        val width = rect.width().coerceIn(1, screen.width)
+        val height = rect.height().coerceIn(1, screen.height)
+        val left = rect.left.coerceIn(0, (screen.width - width).coerceAtLeast(0))
+        val top = rect.top.coerceIn(0, (screen.height - height).coerceAtLeast(0))
+        return Rect(left, top, left + width, top + height)
+    }
+
+    /** 按当前 fixedRect / 默认停靠重算并应用窗口参数。 */
+    private fun applyRect(p: WindowManager.LayoutParams) {
+        val target = fixedRect ?: dockRect(currentVideo)
+        p.x = target.left
+        p.y = target.top
+        p.width = target.width()
+        p.height = target.height()
+        applyLayout()
     }
 
     private fun applyLayout() {
@@ -523,23 +479,35 @@ class FloatingProjectionService : Service() {
         private const val TAG = "OpenHC-Floating"
         private const val CHANNEL_ID = "floating"
         private const val NOTIFICATION_ID = 3
+        private const val ACTION_STOP = "io.github.gcbond.openhc.action.STOP_FLOAT_SERVICE"
 
-        /** 三档宽度（相对车机屏宽）：小、中（默认）、大。 */
-        private val SIZE_RATIOS = floatArrayOf(0.50f, 0.62f, 0.75f)
-        private const val DEFAULT_SIZE_INDEX = 1
-        private const val MARGIN_DP = 16
-        private const val BAR_HEIGHT_DP = 32
+        /** 默认停靠宽度（相对车机屏宽）。 */
+        private const val DOCK_WIDTH_RATIO = 0.62f
+        private const val MARGIN_DP = 12
 
         /** 绑定解码器后重新声明 Surface 所有权兜底的延迟：盖过投屏页销毁事件的迟到时序（见 [bindDecoder]）。 */
         private val REASSERT_DELAYS_MS = longArrayOf(120L, 650L)
+
+        private const val PREFS = "openhc_floating"
+        private const val KEY_X = "x"
+        private const val KEY_Y = "y"
+        private const val KEY_W = "w"
+        private const val KEY_H = "h"
 
         private val runningFlow = MutableStateFlow(false)
 
         /** 悬浮窗开着没有：界面用它决定显示占位页还是投屏页。 */
         val running: StateFlow<Boolean> get() = runningFlow
 
+        @Volatile
+        private var current: FloatingProjectionService? = null
+
+        /** 服务还没起时先记下要用的外部矩形，服务 onCreate 时消费。 */
+        @Volatile
+        private var pendingRect: Rect? = null
+
         /**
-         * 悬浮投屏入口：有权限就直接起服务；没权限提示并引导到系统设置页。返回有没有真的开始。
+         * 悬浮投屏入口（应用内按钮）：有权限就直接起服务；没权限提示并引导到系统设置页。返回有没有真的开始。
          * 界面线程调用。
          */
         fun startOrGuide(context: Context): Boolean {
@@ -562,8 +530,6 @@ class FloatingProjectionService : Service() {
             }
             return try {
                 Log.i(TAG, "启动悬浮投屏服务")
-                // 前台服务：悬浮窗要长期盖在别的应用上，普通后台服务回后台后会被系统收掉。
-                // 这里从界面按钮发起，应用在前台，不受安卓 12+ 后台启动前台服务的限制。
                 ContextCompat.startForegroundService(context, Intent(context, FloatingProjectionService::class.java))
                 true
             } catch (e: RuntimeException) {
@@ -577,6 +543,81 @@ class FloatingProjectionService : Service() {
         fun stop(context: Context) {
             Log.i(TAG, "请求收回悬浮画面")
             context.stopService(Intent(context, FloatingProjectionService::class.java))
+        }
+
+        /** 外部 showmap：解析矩形并让悬浮窗按它停靠（服务没跑就起服务）。 */
+        fun onShowCommand(context: Context, intent: Intent) {
+            val rect = parseBounds(intent)
+            Log.i(TAG, "收到 showmap：${rect ?: "没有矩形参数"}")
+            requestShow(context.applicationContext, rect)
+        }
+
+        private fun requestShow(app: Context, rect: Rect?) {
+            if (rect != null) saveRect(app, rect)
+            val service = current
+            if (service != null) {
+                service.showFromCommand(rect)
+                return
+            }
+            pendingRect = rect ?: loadSavedRect(app)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(app)) {
+                Log.w(TAG, "收到 showmap 但没有悬浮窗权限，忽略")
+                return
+            }
+            try {
+                ContextCompat.startForegroundService(app, Intent(app, FloatingProjectionService::class.java))
+            } catch (e: RuntimeException) {
+                // 安卓 12+ 后台启动前台服务受限；连接期间已有 ConnectionService/WirelessService 在前台，通常允许。
+                Log.e(TAG, "收到 showmap 但起不了悬浮服务", e)
+            }
+        }
+
+        /** 外部 closemap：收起悬浮窗。 */
+        fun onCloseCommand(context: Context) {
+            Log.i(TAG, "收到 closemap")
+            if (runningFlow.value) stop(context)
+        }
+
+        /** 从 showmap 广播里读矩形：支持 x/y/w/h、left/top/width/height、left/top/right/bottom 三套写法。 */
+        private fun parseBounds(intent: Intent): Rect? {
+            fun extra(key: String): Int? {
+                val raw = intent.extras?.get(key) ?: return null
+                return when (raw) {
+                    is Int -> raw
+                    is Long -> raw.toInt()
+                    is Float -> raw.toInt()
+                    is Double -> raw.toInt()
+                    is String -> raw.toIntOrNull()
+                    else -> null
+                }
+            }
+            val left = extra("x") ?: extra("left")
+            val top = extra("y") ?: extra("top")
+            val right = extra("right")
+            val bottom = extra("bottom")
+            val width = extra("w") ?: extra("width") ?: if (left != null && right != null) right - left else null
+            val height = extra("h") ?: extra("height") ?: if (top != null && bottom != null) bottom - top else null
+            if (left == null || top == null || width == null || height == null || width <= 0 || height <= 0) return null
+            return Rect(left, top, left + width, top + height)
+        }
+
+        private fun saveRect(context: Context, rect: Rect) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_X, rect.left)
+                .putInt(KEY_Y, rect.top)
+                .putInt(KEY_W, rect.width())
+                .putInt(KEY_H, rect.height())
+                .apply()
+        }
+
+        private fun loadSavedRect(context: Context): Rect? {
+            val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val w = p.getInt(KEY_W, 0)
+            val h = p.getInt(KEY_H, 0)
+            if (w <= 0 || h <= 0) return null
+            val x = p.getInt(KEY_X, 0)
+            val y = p.getInt(KEY_Y, 0)
+            return Rect(x, y, x + w, y + h)
         }
     }
 }

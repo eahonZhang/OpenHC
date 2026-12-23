@@ -1,9 +1,12 @@
 package io.github.gcbond.openhc
 
 import android.app.Application
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.diagnostics.LogRecorder
+import io.github.gcbond.openhc.floating.FloatingCommandReceiver
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.ProjectionSurfacer
 import io.github.gcbond.openhc.wireless.LePairingNames
@@ -57,6 +60,14 @@ class OpenHcApp : Application() {
         // 一启动就开始记自己的日志（「设置 → 诊断 → 导出诊断日志」用），越早越能把启动过程记全。
         LogRecorder.start(this)
         registerActivityLifecycleCallbacks(uiVisibility)
+        // 悬浮投屏的外部命令（迪粉桌面/悬浮版高德的 showmap / closemap 广播）：进程活着就动态收，隐式广播也能到。
+        val floatingFilter = IntentFilter().apply { FloatingCommandReceiver.ACTIONS.forEach { addAction(it) } }
+        ContextCompat.registerReceiver(
+            this,
+            FloatingCommandReceiver(),
+            floatingFilter,
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {
             wireless.onWiredChanged()

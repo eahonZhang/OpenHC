@@ -173,6 +173,23 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!--
+            悬浮投屏的外部命令：兼容迪粉桌面/魔改高德的悬浮地图广播（showmap / closemap）。
+            在迪粉桌面「悬浮【高德地图】包名」里填 io.github.gcbond.openhc，桌面就会按自己的悬浮区域发坐标。
+            接收器必须导出才能收到别的应用的定向广播；进程没起时也可能收到，服务里会检查有没有连接在投屏。
+            另外 OpenHcApp 里还动态注册了一份，用来收安卓 8+ 的隐式广播。
+        -->
+        <receiver
+            android:name=".floating.FloatingCommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.autonavi.plus.showmap" />
+                <action android:name="com.autonavi.plus.closemap" />
+                <action android:name="io.github.gcbond.openhc.action.SHOW_FLOAT" />
+                <action android:name="io.github.gcbond.openhc.action.CLOSE_FLOAT" />
+            </intent-filter>
+        </receiver>
+
         <!-- 无线投屏的前台服务：只由本应用自己启动。 -->
         <service
             android:name=".wireless.WirelessService"

@@ -6,12 +6,13 @@
     <string name="floating_size_toggle">换大小</string>
     <string name="floating_stop">收回画面</string>
     <string name="floating_active_title">正在悬浮投屏</string>
-    <string name="floating_active_hint">画面已悬浮在桌面上，触摸会直接发给手机。想收回时回到这个页面点「收回画面」，或点悬浮窗右上角的 ✕。</string>
+    <string name="floating_active_hint">画面已悬浮在桌面上（没有边框和按钮），触摸直接发给手机。想收回时点这里「收回画面」，或下拉通知栏点「收回画面」。</string>
     <string name="floating_no_permission">还差悬浮窗权限：在系统设置里给 OpenHC 打开「显示在其他应用上层」</string>
     <string name="floating_waiting">等待手机画面…</string>
     <string name="floating_notification_channel">悬浮投屏</string>
     <string name="floating_notification_title">正在悬浮投屏</string>
     <string name="floating_notification_text">画面悬浮在桌面上，点按回到 OpenHC</string>
+    <string name="floating_notification_stop">收回画面</string>
     <string name="floating_add_failed">悬浮窗加不上：系统可能拦截了悬浮窗，画面还在原页面</string>
     <string name="floating_start_failed">起不了悬浮投屏</string>
 </resources>
