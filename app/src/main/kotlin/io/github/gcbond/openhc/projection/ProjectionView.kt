@@ -91,13 +91,11 @@ class ProjectionView @JvmOverloads constructor(
      * Dock 栏占视频宽度的比例：基准 [DOCK_CROP_RATIO] 是界面大小 100% 时的测量值，文字/图标按 dp 排版，
      * 设置里「界面大小」缩小（声明 DPI 乘百分比）后 Dock 的像素宽度按同一比例变窄，这里跟着缩。
      */
-    private val dockCropRatio: Float by lazy {
-        DOCK_CROP_RATIO * AppSettings(context).uiScalePercent / 100f
-    }
+    private val dockCropRatio: Float by lazy { dockCropRatio(context) }
 
     /**
      * 隐藏 Dock 裁掉左侧后，是否把剩下的画面拉伸铺满视图（全屏投屏页默认 true）。
-     * 悬浮窗设 false：固定悬浮区域宽高比未必和裁后画面一致，必须等比缩放，不能把画面压扁/拉长。
+     * 悬浮窗先设 false，等重连出和目标框同比例的画布后再打开，用拉伸吃掉取偶舍入的 1px 误差。
      */
     var stretchDockCrop: Boolean = true
         set(value) {
@@ -294,11 +292,15 @@ class ProjectionView @JvmOverloads constructor(
         return null
     }
 
-    private companion object {
+    companion object {
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
-        const val EDGE_SLOP_DP = 24f
+        private const val EDGE_SLOP_DP = 24f
 
         /** HiCar 左侧 Dock 栏占视频宽度的比例（界面大小 100%、1920 宽时约 163 像素；8% 时右侧边框还露一点）。 */
         const val DOCK_CROP_RATIO = 0.085f
+
+        /** Dock 裁剪比例跟着「界面大小」走，悬浮窗算画布比例时也要用同一个值。 */
+        fun dockCropRatio(context: android.content.Context): Float =
+            DOCK_CROP_RATIO * AppSettings(context).uiScalePercent / 100f
     }
 }

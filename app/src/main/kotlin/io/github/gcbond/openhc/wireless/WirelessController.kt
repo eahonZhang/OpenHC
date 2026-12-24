@@ -212,6 +212,9 @@ class WirelessController(
     private var autoRetry: Runnable? = null
     private var lastWiredActive = false
 
+    /** 本次收尾完成后要按新画布（[io.github.gcbond.openhc.floating.FloatingCanvas.current]）重新连一次。 */
+    private var pendingCanvasRestart = false
+
     /**
      * 热点提前开好：认证通过才申请时正赶上手机关掉自己的热点、车机 WiFi 刚断，实测安卓 10 车机上系统一直不回话。
      * 什么时候开、什么时候关见 [syncHotspotStandby]。
@@ -281,6 +284,7 @@ class WirelessController(
         }
         Log.i(TAG, "用户停止第 ${current.id} 次无线连接")
         userStopped = true
+        pendingCanvasRestart = false
         current.stopReason = StopReason.USER
         current.causes.onUserStop()
         teardown(current)
@@ -326,6 +330,22 @@ class WirelessController(
             }
             refreshIdleStatus("有线连接结束了")
         }
+    }
+
+    /**
+     * 悬浮窗要求按固定框比例重排手机画面（见 [io.github.gcbond.openhc.floating.FloatingCanvas]）：
+     * 结束当前会话，按新画布重新开始一次无线连接。和车机主动回连不同，这里不拉界面到前台：
+     * 依赖手机蓝牙仍连着（车机会主动拨）或 BLE 广播等手机自己回连；车机热点保持不停。
+     */
+    fun restartForCanvas(why: String) = post {
+        val current = attempt ?: return@post
+        if (current.tearingDown) return@post
+        Log.i(TAG, "画布变更，重新开始第 ${current.id} 次无线连接：$why")
+        pendingCanvasRestart = true
+        current.stopReason = StopReason.RESTART
+        current.causes.onUserStop()
+        apply(WirelessSignal.StopRequested)
+        teardown(current)
     }
 
     /**
@@ -1427,6 +1447,13 @@ class WirelessController(
         if (current.resumeWiredAfter && !wirelessPrefs.wiredOnly && !wiredActive()) {
             Log.i(TAG, "无线连接结束，让有线回到等插线（之前为无线让出来的）")
             resumeWiredWaiting()
+        }
+        if (current.stopReason == StopReason.RESTART && pendingCanvasRestart) {
+            pendingCanvasRestart = false
+            Log.i(TAG, "按新画布重连：重新开始无线连接（画布=${io.github.gcbond.openhc.floating.FloatingCanvas.current}）")
+            begin(Kind.MANUAL, dial = manualDialTarget())
+            if (attempt == null) releaseForeground()
+            return
         }
         if (current.stopReason == StopReason.SERVICE_GONE) {
             setAutoHold(AutoHold.FOREGROUND_UNAVAILABLE)

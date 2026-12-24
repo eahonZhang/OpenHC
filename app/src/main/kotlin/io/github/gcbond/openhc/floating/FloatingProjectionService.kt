@@ -43,6 +43,7 @@ import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.startup.BootStart
+import io.github.gcbond.openhc.wireless.WirelessController
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,11 @@ import kotlinx.coroutines.launch
  * 触摸直接回控手机；除了左侧 Dock 收起/展开的小把手（和全屏投屏页一致）不放别的按钮。
  * 需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限。
  *
+ * 铺满固定框：迪粉桌面留的固定框接近方形，和 16:9 的 HiCar 流比例不同。进悬浮或切换 Dock 时，
+ * 按固定框和当前 Dock 状态算出目标画布（见 [FloatingCanvas]），让无线控制器断开重连一次，
+ * 手机会按新画布重排；重连后的画面比例和框一致，去掉 Dock 的取整误差用拉伸兜底，做到无黑边、不裁正文、不变形。
+ * 有线暂不自动重连画布，仍按原视频等比显示。
+ *
  * 位置和大小：
  * - 外部命令（迪粉桌面/魔改高德的 `com.autonavi.plus.showmap` 广播）带了矩形坐标时，窗口就摆在那个矩形里——
  *   把迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc`，桌面就会把留好的固定位置（白框）发过来，
@@ -71,8 +77,8 @@ import kotlinx.coroutines.launch
  * 断连自动收起，或外部 closemap 广播）。
  *
  * 画面来源和投屏页同一套调度（进程内唯一的 ConnectionController / WirelessController）：
- * 解码器是同一个 VideoDecoder，SurfaceView 的 Surface 谁后挂谁拿到输出，所以打开悬浮窗时窗口自动接管画面，
- * 关掉后投屏页重新挂上即可恢复，不需要重连。
+ * 解码器是同一个 VideoDecoder，SurfaceView 的 Surface 谁后挂谁拿到输出，所以打开悬浮窗时窗口自动接管画面；
+ * 无线画面比例和固定框不同时会重连一次调整画布，关掉后恢复车机屏幕原始画布（同样重连一次）。
  *
  * 已知限制：窗口不取焦点（FLAG_NOT_FOCUSABLE），音量键等按键事件留给车机系统，不回控手机。
  */
@@ -86,6 +92,14 @@ class FloatingProjectionService : Service() {
     private var waitingText: TextView? = null
     private var dockToggle: TextView? = null
     private var dockHidden = false
+
+    /** 正在按悬浮框比例重连手机（画布变了）：这期间连接断开也不收悬浮窗，等新画面回来。 */
+    private var canvasSwitching = false
+    private var switchingSpec: FloatingCanvas.Spec? = null
+    private var canvasSwitchTimeout: Runnable? = null
+
+    /** 画布重连失败主动收起时不要再触发「恢复全屏画布」的重连。 */
+    private var suppressRestore = false
     private var params: WindowManager.LayoutParams? = null
     private var windowAdded = false
     private var inForeground = false
@@ -144,6 +158,7 @@ class FloatingProjectionService : Service() {
             // 外部 showmap 带来的矩形，等窗口真的加上并夹进屏幕后才记为固定位置（加不上就不污染下次）。
             if (pending != null) fixedRect?.let { saveRect(this, it) }
             observe()
+            syncCanvasSpec()
         } else {
             stopSelf()
         }
@@ -162,8 +177,12 @@ class FloatingProjectionService : Service() {
         Log.i(TAG, "悬浮投屏结束：${if (windowAdded) "有窗口" else "没有窗口"}，当前来源 $source")
         if (current === this) current = null
         scope.cancel()
+        cancelCanvasTimeout()
         for (r in reasserts) mainHandler.removeCallbacks(r)
         reasserts.clear()
+        val hadSpec = FloatingCanvas.current != null
+        FloatingCanvas.current = null
+        val restoreCanvas = hadSpec && !suppressRestore
         projectionView?.attachDecoder(null)
         projectionView = null
         if (windowAdded) {
@@ -179,11 +198,21 @@ class FloatingProjectionService : Service() {
         dockToggle = null
         boundDecoder = null
         source = null
+        canvasSwitching = false
+        switchingSpec = null
         if (inForeground) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             inForeground = false
         }
         runningFlow.value = false
+        if (restoreCanvas) {
+            // 悬浮窗收起：清掉临时画布，让无线重连回车机屏幕的原始画布（全屏投屏用）。
+            val wireless = (application as? OpenHcApp)?.wirelessIfCreated
+            if (wireless != null) {
+                Log.i(TAG, "悬浮投屏结束，恢复车机屏幕原始画布")
+                wireless.restartForCanvas("退出悬浮恢复全屏画布")
+            }
+        }
         super.onDestroy()
     }
 
@@ -193,6 +222,7 @@ class FloatingProjectionService : Service() {
         screen = DeviceInfo.screen(this)
         fixedRect = fixedRect?.let { clampRect(it) }
         params?.let { applyRect(it) }
+        syncCanvasSpec()
     }
 
     // ---- 外部命令（迪粉桌面 / 高德悬浮协议） ----
@@ -212,6 +242,7 @@ class FloatingProjectionService : Service() {
         val target = fixedRect ?: dockRect(currentVideo)
         Log.i(TAG, "外部命令定位悬浮窗：${target.left},${target.top} ${target.width()}x${target.height()}")
         applyRect(p)
+        syncCanvasSpec()
     }
 
     // ---- 前台服务与通知 ----
@@ -295,6 +326,13 @@ class FloatingProjectionService : Service() {
             ui = wiredState
             decoder = wiredDecoder
         } else {
+            if (canvasSwitching) {
+                // 正在按悬浮框比例重连：新旧会话之间会短暂没有投屏，窗口要留着等新画面。
+                waitingText?.visibility = View.VISIBLE
+                waitingText?.text = getString(R.string.floating_reconnecting)
+                projectionView?.stretchDockCrop = false
+                return
+            }
             // 没有连接在投屏（投完了、断了、被停了）：悬浮窗没有存在的意义，自动收掉。
             if (source != null) Log.i(TAG, "没有连接在投屏了（有线 ${wiredState.phase}，无线 $wireless），收起悬浮窗")
             stopSelf()
@@ -306,11 +344,130 @@ class FloatingProjectionService : Service() {
             appliedReset = null
             applyTouchResets()
         }
+        if (canvasSwitching && newSource != Source.WIRELESS) {
+            // 重连期间切到了有线：按框重排不适用了，结束切换状态，别让超时把有线悬浮也收掉。
+            Log.i(TAG, "画布切换期间来源变成 $newSource，取消按框重排")
+            canvasSwitching = false
+            switchingSpec = null
+            cancelCanvasTimeout()
+            FloatingCanvas.current = null
+            waitingText?.text = getString(R.string.floating_waiting)
+        }
         if (decoder !== boundDecoder || projectionView?.hasDecoder != true) {
             bindDecoder(decoder)
         }
         updateVideoSize(ui.videoWidth, ui.videoHeight)
-        waitingText?.visibility = if (ui.firstFrame) View.GONE else View.VISIBLE
+        syncProjectionToCanvas(ui)
+        if (canvasSwitching && newSource == Source.WIRELESS && ui.videoWidth > 0 && ui.videoHeight > 0) {
+            if (canvasMatchesBox(ui.videoWidth, ui.videoHeight)) {
+                Log.i(TAG, "悬浮画布重连完成：视频 ${ui.videoWidth}x${ui.videoHeight}，框比例已匹配")
+                canvasSwitching = false
+                switchingSpec = null
+                cancelCanvasTimeout()
+                waitingText?.text = getString(R.string.floating_waiting)
+            } else if (switchingSpec != FloatingCanvas.current && FloatingCanvas.current != null) {
+                // 重连途中又切了 Dock：等当前会话起来后，按最新画布再重连一次（每个画布只重试一次，避免死循环）。
+                Log.i(TAG, "重连期间画布又变了，按 ${FloatingCanvas.current} 再重连一次")
+                val wireless2 = (application as? OpenHcApp)?.wirelessIfCreated
+                val rect = fixedRect
+                if (wireless2 != null && rect != null && wireless2.state.value.phase == WirelessPhase.PROJECTING) {
+                    startCanvasSwitch(wireless2, rect)
+                }
+            }
+        }
+        val showWaiting = !ui.firstFrame || canvasSwitching
+        waitingText?.visibility = if (showWaiting) View.VISIBLE else View.GONE
+        if (canvasSwitching) waitingText?.text = getString(R.string.floating_reconnecting)
+    }
+
+    /**
+     * 无线投屏按当前 Dock 状态（收起时裁掉左侧、展开时不裁）匹配画布比例，比例对上后才启用拉伸吃掉取整误差。
+     * 有线不重连画布，沿用全屏页的 Dock 选择并等比缩放。
+     */
+    private fun syncProjectionToCanvas(ui: ConnectionUiState) {
+        val view = projectionView ?: return
+        if (source == Source.WIRELESS) {
+            view.hideDock = dockHidden
+            view.stretchDockCrop = canvasMatchesBox(ui.videoWidth, ui.videoHeight)
+        } else {
+            view.hideDock = AppSettings(this).hideDock
+            view.stretchDockCrop = false
+        }
+    }
+
+    /** 当前 Dock 收起/展开状态下，算画布和判断比例要裁掉多少左侧画面。 */
+    private fun currentCropFraction(): Float =
+        if (source == Source.WIRELESS && dockHidden) ProjectionView.dockCropRatio(this) else 0f
+
+    /** 当前视频裁掉左侧 Dock 后，宽高比是否已经和悬浮框一致。 */
+    private fun canvasMatchesBox(videoWidth: Int, videoHeight: Int): Boolean {
+        val rect = fixedRect ?: return false
+        if (videoWidth <= 0 || videoHeight <= 0 || rect.height() <= 0) return false
+        val crop = currentCropFraction()
+        val shownAspect = videoWidth * (1.0 - crop) / videoHeight
+        val boxAspect = rect.width().toDouble() / rect.height()
+        return kotlin.math.abs(shownAspect - boxAspect) / boxAspect <= CANVAS_MATCH_TOLERANCE
+    }
+
+    /** 悬浮框确定后，若当前是无线投屏且画布比例不对，就换成框比例并让无线重连。有线不自动重连。 */
+    private fun syncCanvasSpec() {
+        if (root == null) return
+        val app = application as OpenHcApp
+        val rect = fixedRect ?: return
+        val wireless = app.wirelessIfCreated ?: return
+        if (source != Source.WIRELESS) {
+            Log.i(TAG, "悬浮窗当前不是无线投屏（来源 $source），不按框重排画布")
+            if (FloatingCanvas.current != null) FloatingCanvas.current = null
+            return
+        }
+        val screen = this.screen ?: DeviceInfo.screen(this)
+        val crop = currentCropFraction()
+        val want = FloatingCanvas.specFor(rect.width(), rect.height(), screen, crop) ?: return
+        if (FloatingCanvas.current == want) return
+        Log.i(
+            TAG,
+            "按悬浮框 ${rect.width()}x${rect.height()} 重排画布：${want.width}x${want.height}，裁 Dock ${(crop * 100).toInt()}%" +
+                "（Dock ${if (dockHidden) "收起" else "展开"}）",
+        )
+        FloatingCanvas.current = want
+        if (canvasSwitching) {
+            // 已经在重连了：afterAttempt 会用最新画布重新开始。
+            return
+        }
+        if (wireless.state.value.phase == WirelessPhase.PROJECTING) {
+            startCanvasSwitch(wireless, rect)
+        }
+    }
+
+    private fun startCanvasSwitch(wireless: WirelessController, rect: Rect) {
+        canvasSwitching = true
+        switchingSpec = FloatingCanvas.current
+        cancelCanvasTimeout()
+        waitingText?.visibility = View.VISIBLE
+        waitingText?.text = getString(R.string.floating_reconnecting)
+        projectionView?.stretchDockCrop = false
+        val timeout = Runnable { onCanvasSwitchTimeout() }
+        canvasSwitchTimeout = timeout
+        mainHandler.postDelayed(timeout, CANVAS_SWITCH_TIMEOUT_MS)
+        wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}")
+    }
+
+    private fun cancelCanvasTimeout() {
+        canvasSwitchTimeout?.let { mainHandler.removeCallbacks(it) }
+        canvasSwitchTimeout = null
+    }
+
+    private fun onCanvasSwitchTimeout() {
+        if (!canvasSwitching) return
+        canvasSwitching = false
+        switchingSpec = null
+        canvasSwitchTimeout = null
+        Log.w(TAG, "按悬浮框比例重连超时，收起悬浮窗")
+        Toast.makeText(this, R.string.floating_reconnect_failed, Toast.LENGTH_LONG).show()
+        suppressRestore = true
+        FloatingCanvas.current = null
+        (application as? OpenHcApp)?.wirelessIfCreated?.stop()
+        stopSelf()
     }
 
     /**
@@ -377,14 +534,13 @@ class FloatingProjectionService : Service() {
 
     /** 悬浮窗内容：画面、首帧前的等待提示，以及左侧 Dock 收起/展开的小把手；没有边框和标题条。 */
     private fun buildContent(): FrameLayout {
-        // 继承全屏投屏页里收起 Dock 的选择；悬浮窗按固定矩形等比缩放，不能把 16:9 画面压扁/拉长。
+        // 继承全屏投屏页的 Dock 选择；展开和收起都会按新比例重连画布，两种状态都能铺满固定框。
         dockHidden = AppSettings(this).hideDock
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
-            // 收起 Dock 时也不拉伸：迪粉桌面留的固定区域宽高比和手机画面不同，等比缩放才不变形。
             immersive = false
-            stretchDockCrop = false
             hideDock = dockHidden
+            stretchDockCrop = false
             onInput = { input -> deliverInput(input) }
         }
         projectionView = projection
@@ -463,17 +619,19 @@ class FloatingProjectionService : Service() {
         toggle.layoutParams = lp
     }
 
-    /** 切换悬浮窗的 Dock 隐藏状态，并记进设置，和全屏投屏页共用同一个选择。 */
+    /** 切换 Dock：写回设置和全屏页共用，并按新的可见比例重连画布（展开/收起都能铺满固定框）。 */
     private fun setDockHidden(hidden: Boolean) {
         if (dockHidden == hidden) return
         dockHidden = hidden
         AppSettings(this).hideDock = hidden
         projectionView?.hideDock = hidden
         updateDockToggle()
+        syncCanvasSpec()
     }
 
     /** 悬浮窗里的触摸交给当前来源的调度，换算成回控事件发给手机。没有来源时丢弃。 */
     private fun deliverInput(input: HiSightInput) {
+        if (canvasSwitching) return
         val app = application as OpenHcApp
         when (source) {
             Source.WIRELESS -> app.wireless.sendInput(input)
@@ -583,6 +741,12 @@ class FloatingProjectionService : Service() {
 
         /** 绑定解码器后重新声明 Surface 所有权兜底的延迟：盖过投屏页销毁事件的迟到时序（见 [bindDecoder]）。 */
         private val REASSERT_DELAYS_MS = longArrayOf(120L, 650L)
+
+        /** 按悬浮框比例重连最多等这么久，超时收起悬浮窗并提示，避免一直卡在等待画面。 */
+        private const val CANVAS_SWITCH_TIMEOUT_MS = 30_000L
+
+        /** 视频裁掉 Dock 后的宽高比和框比例的允许误差。 */
+        private const val CANVAS_MATCH_TOLERANCE = 0.012
 
         private const val PREFS = "openhc_floating"
         private const val KEY_X = "x"

@@ -8,6 +8,8 @@
     <string name="floating_permission_title">悬浮投屏还差悬浮窗权限</string>
     <string name="floating_permission_text">点此给 OpenHC 打开「显示在其他应用上层」，迪粉桌面返回主页时才能悬浮画面</string>
     <string name="floating_waiting">等待手机画面…</string>
+    <string name="floating_reconnecting">正在按悬浮框重连手机…</string>
+    <string name="floating_reconnect_failed">按悬浮框重连失败，请打开 OpenHC 重新连接</string>
     <string name="floating_notification_channel">悬浮投屏</string>
     <string name="floating_notification_title">正在悬浮投屏</string>
     <string name="floating_notification_text">画面悬浮在桌面上，点按回到 OpenHC</string>
