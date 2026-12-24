@@ -95,6 +95,21 @@ class ProjectionView @JvmOverloads constructor(
         DOCK_CROP_RATIO * AppSettings(context).uiScalePercent / 100f
     }
 
+    /**
+     * 是否把视频直接拉伸铺满整个视图（不按宽高比留黑边）。悬浮窗用：窗口尺寸由桌面固定区域决定，
+     * 宽高比未必和手机画面一致，要求铺满该区域，不能出现左右/上下黑框。改变后重新布局。
+     */
+    var fillVideo: Boolean = false
+        set(value) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                post { fillVideo = value }
+                return
+            }
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
@@ -242,6 +257,8 @@ class ProjectionView @JvmOverloads constructor(
         if (width > 0 && height > 0 && videoWidth > 0 && videoHeight > 0) {
             if (hideDock) {
                 VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropRatio, stretch = true)
+            } else if (fillVideo) {
+                VideoViewport(width, height, videoWidth, videoHeight, stretch = true)
             } else {
                 VideoViewport(width, height, videoWidth, videoHeight)
             }
@@ -283,7 +300,7 @@ class ProjectionView @JvmOverloads constructor(
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
 
-        /** HiCar 左侧 Dock 栏占视频宽度的比例（界面大小 100%、1920 宽时约 154 像素）。隐藏时按它裁掉左侧。 */
-        const val DOCK_CROP_RATIO = 0.08f
+        /** HiCar 左侧 Dock 栏占视频宽度的比例（界面大小 100%、1920 宽时约 163 像素；8% 时右侧边框还露一点）。 */
+        const val DOCK_CROP_RATIO = 0.085f
     }
 }

@@ -37,7 +37,7 @@ import io.github.gcbond.openhc.settings.AppSettings
  * 全屏投屏页：手机画面铺满屏幕（藏起状态栏和导航栏），触摸交给 [onInput]。
  * 返回键回首页、连接保持（由调用方处理），首页可以再点「回到投屏画面」。
  *
- * [onStartFloating]：右上角「悬浮投屏」入口（悬浮窗服务自己检查权限并引导授权），null 表示不提供入口。
+ * 悬浮投屏统一由迪粉桌面「返回主页」按钮发 showmap 广播触发，应用内不放悬浮入口。
  *
  * 左侧 Dock 栏是 HiCar 手机画面自带的（OpenHC 改不了手机界面），所以由这里在画面上盖一个收起按钮：
  * 点一下把视频最左边那截裁掉、剩下的画面拉伸铺满，左边缘留一个展开按钮点回来（选择记在设置里）。
@@ -48,7 +48,6 @@ internal fun ProjectionScreen(
     decoder: VideoDecoder?,
     touchResets: Int,
     onInput: (HiSightInput) -> Unit,
-    onStartFloating: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings = remember(context) { AppSettings(context) }
@@ -69,17 +68,17 @@ internal fun ProjectionScreen(
             hideDock = dockHidden,
         )
         if (dockHidden) {
-            // 收起后在左边缘留一个小把手，点一下还原。
+            // 收起后在左边缘留一个很窄的小把手，点一下还原。
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(26.dp)
-                    .height(64.dp)
-                    .background(Color(0x77000000), RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp))
+                    .width(16.dp)
+                    .height(52.dp)
+                    .background(Color(0x66000000), RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
                     .clickable(onClickLabel = stringResource(R.string.projection_dock_expand)) { setDockHidden(false) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("›", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                Text("›", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
         } else {
             // 盖在 HiCar 左侧 Dock 栏左上角的小按钮：收起 Dock 并拉伸画面。
@@ -108,19 +107,6 @@ internal fun ProjectionScreen(
                     .padding(start = 76.dp, end = 112.dp, top = 12.dp)
                     .background(Color(0xAA000000))
                     .padding(8.dp),
-            )
-        }
-        onStartFloating?.let { start ->
-            Text(
-                stringResource(R.string.floating_open),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 12.dp, end = 12.dp)
-                    .background(Color(0x88000000), RoundedCornerShape(50))
-                    .clickable { start() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
     }

@@ -94,7 +94,6 @@ internal fun HomeScreen(
     wirelessActions: WirelessActions,
     onShowProjection: () -> Unit,
     onOpenSettings: () -> Unit,
-    onStartFloating: () -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { WirelessPreferences(context) }
@@ -141,7 +140,6 @@ internal fun HomeScreen(
                     actions,
                     wirelessActions,
                     onShowProjection,
-                    onStartFloating,
                     wifiDirect = wifiDirect,
                     carHotspot = carHotspot,
                     onModeSwitch = onModeSwitch,
@@ -185,7 +183,6 @@ private fun ConnectCard(
     actions: HomeActions,
     wirelessActions: WirelessActions,
     onShowProjection: () -> Unit,
-    onStartFloating: () -> Unit,
     wifiDirect: Boolean,
     carHotspot: Boolean,
     onModeSwitch: (Boolean) -> Unit,
@@ -205,7 +202,7 @@ private fun ConnectCard(
                     fillHeight,
                     top = { StatusHead(Glyphs.Plug, phaseTitle(wired.phase), if (warning) Palette.Warn else Palette.Text) },
                     body = { WiredBody(wired, warning) },
-                    buttons = { WiredButtons(wired, actions, onShowProjection, onStartFloating) },
+                    buttons = { WiredButtons(wired, actions, onShowProjection) },
                 )
             }
             wireless.phase != WirelessPhase.IDLE -> {
@@ -217,7 +214,7 @@ private fun ConnectCard(
                         fillHeight,
                         top = { StatusHead(Glyphs.Wifi, wirelessPhaseTitle(wireless), Palette.Text) },
                         body = { WirelessStatusBody(wireless) },
-                        buttons = { WirelessActiveButtons(wireless, wirelessActions, onStartFloating) },
+                        buttons = { WirelessActiveButtons(wireless, wirelessActions) },
                     )
                 }
             }
@@ -573,10 +570,9 @@ private fun WiredBody(state: ConnectionUiState, warning: Boolean) {
 }
 
 @Composable
-private fun WiredButtons(state: ConnectionUiState, actions: HomeActions, onShowProjection: () -> Unit, onStartFloating: () -> Unit) {
+private fun WiredButtons(state: ConnectionUiState, actions: HomeActions, onShowProjection: () -> Unit) {
     if (state.phase == Phase.PROJECTING) {
         PillButton(stringResource(R.string.action_show_projection), onShowProjection)
-        PillButton(stringResource(R.string.floating_open), onStartFloating, primary = false)
     }
     if (state.phase == Phase.REPLUG_REQUIRED) {
         PillButton(stringResource(R.string.action_retry_now), actions.onRetryNow, primary = false)

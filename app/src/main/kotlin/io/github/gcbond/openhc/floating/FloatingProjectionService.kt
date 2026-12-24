@@ -129,7 +129,9 @@ class FloatingProjectionService : Service() {
         screen = DeviceInfo.screen(this)
         val pending = pendingRect
         pendingRect = null
-        fixedRect = (pending ?: loadSavedRect(this))?.let { clampRect(Rect(it)) }
+        // 旧版本或异常广播可能留下整屏矩形（会变成全屏盖住桌面），丢掉它，按默认停靠或等外部重新发。
+        val saved = if (pending == null) loadSavedRect(this) else null
+        fixedRect = (pending ?: saved)?.let { sanitizeRect(Rect(it)) }
         setupWindow()
         if (windowAdded) {
             // 外部 showmap 带来的矩形，等窗口真的加上并夹进屏幕后才记为固定位置（加不上就不污染下次）。
@@ -190,8 +192,13 @@ class FloatingProjectionService : Service() {
     /** 收到 showmap：有窗口就当场挪过去，没窗口就起服务。 */
     private fun showFromCommand(rect: Rect?) {
         if (rect != null) {
-            fixedRect = clampRect(Rect(rect))
-            saveRect(this, fixedRect!!)
+            val sanitized = sanitizeRect(Rect(rect))
+            if (sanitized != null) {
+                fixedRect = sanitized
+                saveRect(this, sanitized)
+            } else {
+                Log.w(TAG, "外部矩形 ${rect.left},${rect.top} ${rect.width()}x${rect.height()} 接近整屏，忽略，按默认停靠")
+            }
         }
         val p = params ?: return
         val target = fixedRect ?: dockRect(currentVideo)
@@ -370,8 +377,10 @@ class FloatingProjectionService : Service() {
     private fun buildContent(): FrameLayout {
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
+            // 不按视频比例留黑边，直接铺满迪粉桌面留出的固定矩形（宽高比未必和手机画面一致）。
             // 也不启用 hideDock：悬浮窗本身没有展开按钮，且负坐标的 SurfaceView 依赖窗口边界裁剪，不在这里冒险。
             immersive = false
+            fillVideo = true
             onInput = { input -> deliverInput(input) }
         }
         projectionView = projection
@@ -434,6 +443,19 @@ class FloatingProjectionService : Service() {
         return Rect(left, top, left + width, top + height)
     }
 
+    /** 外部矩形是否几乎占满整屏（多半是占位/错误值，不是桌面留的悬浮区域）。 */
+    private fun coversScreen(rect: Rect): Boolean {
+        val screen = this.screen ?: DeviceInfo.screen(this)
+        return rect.width() >= (screen.width * FULL_SCREEN_RATIO).toInt() &&
+            rect.height() >= (screen.height * FULL_SCREEN_RATIO).toInt()
+    }
+
+    /** 外部矩形先排除接近整屏的值，再钳进屏幕；接近整屏返回 null（改用默认停靠）。 */
+    private fun sanitizeRect(rect: Rect): Rect? {
+        if (coversScreen(rect)) return null
+        return clampRect(rect)
+    }
+
     /** 把外部矩形钳进屏幕。 */
     private fun clampRect(rect: Rect): Rect {
         val screen = this.screen ?: DeviceInfo.screen(this)
@@ -456,6 +478,7 @@ class FloatingProjectionService : Service() {
         p.y = target.top
         p.width = target.width()
         p.height = target.height()
+        Log.i(TAG, "应用窗口矩形：${target.left},${target.top} ${target.width()}x${target.height()}")
         applyLayout()
     }
 
@@ -489,6 +512,9 @@ class FloatingProjectionService : Service() {
         /** 默认停靠宽度（相对车机屏宽）。 */
         private const val DOCK_WIDTH_RATIO = 0.62f
         private const val MARGIN_DP = 12
+
+        /** 外部矩形宽高都达到屏幕这个比例就当成整屏占位值丢掉。 */
+        private const val FULL_SCREEN_RATIO = 0.95f
 
         /** 绑定解码器后重新声明 Surface 所有权兜底的延迟：盖过投屏页销毁事件的迟到时序（见 [bindDecoder]）。 */
         private val REASSERT_DELAYS_MS = longArrayOf(120L, 650L)
@@ -556,8 +582,13 @@ class FloatingProjectionService : Service() {
 
         /** 外部 showmap：解析矩形并让悬浮窗按它停靠（服务没跑就起服务）。 */
         fun onShowCommand(context: Context, intent: Intent) {
+            val extras = intent.extras
+            val detail = extras?.keySet()?.joinToString(", ") { key ->
+                val value = extras.get(key)
+                "$key=${value?.javaClass?.simpleName}:$value"
+            } ?: "无 extras"
             val rect = parseBounds(intent)
-            Log.i(TAG, "收到 showmap：${rect ?: "没有矩形参数"}")
+            Log.i(TAG, "收到 showmap 参数[$detail] → 矩形 ${rect?.let { "${it.left},${it.top} ${it.width()}x${it.height()}" } ?: "无"}")
             requestShow(context.applicationContext, rect)
         }
 
@@ -598,7 +629,10 @@ class FloatingProjectionService : Service() {
             if (runningFlow.value) stop(context)
         }
 
-        /** 从 showmap 广播里读矩形：支持 x/y/w/h、left/top/width/height、left/top/right/bottom 三套写法。 */
+        /**
+         * 从 showmap 广播里读矩形：支持 x/y/w/h、left/top/width/height、x/y/right/bottom、left/top/right/bottom 几种写法。
+         * 多套别名同时存在且值不同时取面积最小的一套：有的发送方会把整屏占位值塞进其中一组，真实固定区在另一组。
+         */
         private fun parseBounds(intent: Intent): Rect? {
             fun extra(key: String): Int? {
                 val raw = intent.extras?.get(key) ?: return null
@@ -611,14 +645,25 @@ class FloatingProjectionService : Service() {
                     else -> null
                 }
             }
-            val left = extra("x") ?: extra("left")
-            val top = extra("y") ?: extra("top")
+            fun rect(left: Int?, top: Int?, width: Int?, height: Int?): Rect? =
+                if (left != null && top != null && width != null && height != null && width > 0 && height > 0) {
+                    Rect(left, top, left + width, top + height)
+                } else {
+                    null
+                }
+            val x = extra("x")
+            val y = extra("y")
+            val left = extra("left")
+            val top = extra("top")
             val right = extra("right")
             val bottom = extra("bottom")
-            val width = extra("w") ?: extra("width") ?: if (left != null && right != null) right - left else null
-            val height = extra("h") ?: extra("height") ?: if (top != null && bottom != null) bottom - top else null
-            if (left == null || top == null || width == null || height == null || width <= 0 || height <= 0) return null
-            return Rect(left, top, left + width, top + height)
+            val candidates = listOfNotNull(
+                rect(x, y, extra("w"), extra("h")),
+                rect(left, top, extra("width"), extra("height")),
+                if (x != null && y != null && right != null && bottom != null) rect(x, y, right - x, bottom - y) else null,
+                if (left != null && top != null && right != null && bottom != null) rect(left, top, right - left, bottom - top) else null,
+            )
+            return candidates.minByOrNull { it.width().toLong() * it.height().toLong() }
         }
 
         private fun saveRect(context: Context, rect: Rect) {

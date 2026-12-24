@@ -752,7 +752,6 @@ private fun AppRoot(
                 }
             },
             onOpenSettings = openSettings,
-            onStartFloating = { FloatingProjectionService.startOrGuide(context) },
         )
         }
         Screen.SETTINGS -> {
@@ -777,9 +776,9 @@ private fun AppRoot(
             // 悬浮投屏中：应用内不显示第二份画面（同一个解码器的输出谁后挂谁拿到），只放占位页和收回按钮。
             FloatingProjectionScreen(onStop = { FloatingProjectionService.stop(context) })
         } else if (projectionWireless) {
-            ProjectionScreen(wState.projection, wDecoder, wTouchResets, onInput = wireless::sendInput, onStartFloating = { FloatingProjectionService.startOrGuide(context) })
+            ProjectionScreen(wState.projection, wDecoder, wTouchResets, onInput = wireless::sendInput)
         } else {
-            ProjectionScreen(state, decoder, touchResets, onInput = controller::sendInput, onStartFloating = { FloatingProjectionService.startOrGuide(context) })
+            ProjectionScreen(state, decoder, touchResets, onInput = controller::sendInput)
         }
     }
     if (reconnectReminder.isNotEmpty() && screen == Screen.HOME) {
