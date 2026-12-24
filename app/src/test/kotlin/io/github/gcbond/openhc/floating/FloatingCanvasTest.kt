@@ -16,23 +16,23 @@ class FloatingCanvasTest {
 
     @Test
     fun dockHiddenBoxProducesCanvasWithDockRoom() {
-        // 以迪粉 s4 样式在 640×400dp 屏（density 2 即 1280×800）算出的框 527×589 为例：
-        // 裁掉 8.5% Dock 后剩下 1080*0.915=988.2，和 527/589 ≈ 0.8947 一致。
-        val spec = FloatingCanvas.specFor(527, 589, screen, 0.085f)!!
-        assertEquals(1080, spec.width)
-        assertEquals(1104, spec.height)
+        // 横向长方形示例框 1064×744（比例约 1.430）：
+        // 裁掉 8.5% Dock 后剩下 1688*0.915=1544.5，和 1064/744 ≈ 1.430 一致。
+        val spec = FloatingCanvas.specFor(1064, 744, screen, 0.085f)!!
+        assertEquals(1688, spec.width)
+        assertEquals(1080, spec.height)
         assertEquals(0, spec.width % 2)
         assertEquals(0, spec.height % 2)
-        assertEquals(527.0 / 589.0, spec.width * (1 - 0.085) / spec.height, 0.002)
+        assertEquals(1064.0 / 744.0, spec.width * (1 - 0.085) / spec.height, 0.002)
     }
 
     @Test
     fun uncroppedCanvasMatchesBoxAspect() {
-        // Dock 展开时不裁左侧：画布本身就要和框同比例（527/589 < 1，竖向略长的画布）。
-        val spec = FloatingCanvas.specFor(527, 589, screen, 0f)!!
+        // Dock 展开时不裁左侧：画布本身就要和框同比例。
+        val spec = FloatingCanvas.specFor(1064, 744, screen, 0f)!!
         assertEquals(0, spec.width % 2)
         assertEquals(0, spec.height % 2)
-        assertEquals(527.0 / 589.0, spec.width.toDouble() / spec.height, 0.002)
+        assertEquals(1064.0 / 744.0, spec.width.toDouble() / spec.height, 0.002)
     }
 
     @Test
@@ -48,28 +48,27 @@ class FloatingCanvasTest {
     @Test
     fun cropFollowsUiScale() {
         // 界面大小缩小后 Dock 更窄，同一固定框对应的画布也略有不同。
-        val full = FloatingCanvas.specFor(527, 589, screen, 0.085f)!!
-        val small = FloatingCanvas.specFor(527, 589, screen, 0.085f * 0.65f)!!
-        assertEquals(527.0 / 589.0, small.width * (1.0 - 0.085 * 0.65) / small.height, 0.002)
+        val full = FloatingCanvas.specFor(1064, 744, screen, 0.085f)!!
+        val small = FloatingCanvas.specFor(1064, 744, screen, 0.085f * 0.65f)!!
+        assertEquals(1064.0 / 744.0, small.width * (1.0 - 0.085 * 0.65) / small.height, 0.002)
         assertTrue(full.width != small.width || full.height != small.height)
     }
 
     @Test
     fun invalidInputsReturnNull() {
-        assertNull(FloatingCanvas.specFor(0, 589, screen, 0.085f))
-        assertNull(FloatingCanvas.specFor(527, 589, ScreenSpec(0, 0, 240, 55), 0.085f))
+        assertNull(FloatingCanvas.specFor(0, 744, screen, 0.085f))
+        assertNull(FloatingCanvas.specFor(1064, 744, ScreenSpec(0, 0, 240, 55), 0.085f))
     }
 
     @Test
     fun displayPlanUsesActiveFloatingCanvas() {
-        FloatingCanvas.current = FloatingCanvas.specFor(527, 589, screen, 0.085f)
+        FloatingCanvas.current = FloatingCanvas.specFor(1064, 744, screen, 0.085f)
         try {
             val display = DisplayPlan.resolve(screen, ResolutionChoice.Auto, fpsSetting = 0)
-            assertEquals(1080 to 1104, display.width to display.height)
-            // 画布高 1104 略超屏幕高 1080，显示时缩到 0.978 倍，DPI 按同比例拉高补偿。
-            assertEquals(245, display.dpi)
+            assertEquals(1688 to 1080, display.width to display.height)
+            assertEquals(240, display.dpi, "画布高和屏幕一致，不被放大，DPI 保持原屏值")
             // 声明画布含左侧待裁剪的 Dock；裁掉后可见区比例才等于固定框。
-            assertTrue(abs(display.width * (1 - 0.085) / display.height - 527.0 / 589.0) < 0.01)
+            assertTrue(abs(display.width * (1 - 0.085) / display.height - 1064.0 / 744.0) < 0.01)
         } finally {
             FloatingCanvas.current = null
         }
