@@ -88,6 +88,18 @@ class VideoViewportTest {
     }
 
     @Test
+    fun hiddenDockInTallFloatingBoxScalesProportionally() {
+        // 悬浮窗固定区域接近方形（600×730）时不能把 16:9 画面压扁：隐藏 Dock 后等比缩放，上下留黑边。
+        val vp = VideoViewport(600, 730, 1920, 1080, cropLeftFraction = 0.085f, stretch = false)
+        assertEquals(163, vp.sourceLeft)
+        assertEquals(listOf(0, 180, 600, 369), listOf(vp.left, vp.top, vp.width, vp.height))
+        assertEquals(163, vp.videoX(0f))
+        assertEquals(1919, vp.videoX(599.99f))
+        assertEquals(-56, vp.surfaceLeft)
+        assertEquals(656, vp.surfaceWidth)
+    }
+
+    @Test
     fun equalityDependsOnInputsOnly() {
         assertEquals(VideoViewport(800, 480, 1280, 720), VideoViewport(800, 480, 1280, 720))
         assertFailsWith<IllegalArgumentException> { VideoViewport(0, 480, 1280, 720) }

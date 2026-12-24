@@ -73,8 +73,8 @@ class ProjectionView @JvmOverloads constructor(
     private var barsHidden = false
 
     /**
-     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropRatio] 裁掉，剩下的直接拉伸铺满视图。
-     * 改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post 回主线程再改）。
+     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropRatio] 裁掉；全屏时按 [stretchDockCrop] 拉伸铺满，
+     * 悬浮窗则等比缩放。改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post 回主线程再改）。
      */
     var hideDock: Boolean = false
         set(value) {
@@ -96,13 +96,13 @@ class ProjectionView @JvmOverloads constructor(
     }
 
     /**
-     * 是否把视频直接拉伸铺满整个视图（不按宽高比留黑边）。悬浮窗用：窗口尺寸由桌面固定区域决定，
-     * 宽高比未必和手机画面一致，要求铺满该区域，不能出现左右/上下黑框。改变后重新布局。
+     * 隐藏 Dock 裁掉左侧后，是否把剩下的画面拉伸铺满视图（全屏投屏页默认 true）。
+     * 悬浮窗设 false：固定悬浮区域宽高比未必和裁后画面一致，必须等比缩放，不能把画面压扁/拉长。
      */
-    var fillVideo: Boolean = false
+    var stretchDockCrop: Boolean = true
         set(value) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
-                post { fillVideo = value }
+                post { stretchDockCrop = value }
                 return
             }
             if (field == value) return
@@ -256,9 +256,7 @@ class ProjectionView @JvmOverloads constructor(
     private fun viewportFor(width: Int, height: Int): VideoViewport? =
         if (width > 0 && height > 0 && videoWidth > 0 && videoHeight > 0) {
             if (hideDock) {
-                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropRatio, stretch = true)
-            } else if (fillVideo) {
-                VideoViewport(width, height, videoWidth, videoHeight, stretch = true)
+                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropRatio, stretch = stretchDockCrop)
             } else {
                 VideoViewport(width, height, videoWidth, videoHeight)
             }

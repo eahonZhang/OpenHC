@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -40,6 +41,7 @@ import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
+import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
@@ -52,8 +54,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * 悬浮投屏：把投屏画面放进一个**没有任何边框、标题条或按钮**的系统悬浮窗（TYPE_APPLICATION_OVERLAY），
- * 触摸直接回控手机。需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限。
+ * 悬浮投屏：把投屏画面放进一个没有边框、标题条的系统悬浮窗（TYPE_APPLICATION_OVERLAY），
+ * 触摸直接回控手机；除了左侧 Dock 收起/展开的小把手（和全屏投屏页一致）不放别的按钮。
+ * 需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限。
  *
  * 位置和大小：
  * - 外部命令（迪粉桌面/魔改高德的 `com.autonavi.plus.showmap` 广播）带了矩形坐标时，窗口就摆在那个矩形里——
@@ -81,6 +84,8 @@ class FloatingProjectionService : Service() {
     private var root: FrameLayout? = null
     private var projectionView: ProjectionView? = null
     private var waitingText: TextView? = null
+    private var dockToggle: TextView? = null
+    private var dockHidden = false
     private var params: WindowManager.LayoutParams? = null
     private var windowAdded = false
     private var inForeground = false
@@ -171,6 +176,7 @@ class FloatingProjectionService : Service() {
         windowAdded = false
         root = null
         waitingText = null
+        dockToggle = null
         boundDecoder = null
         source = null
         if (inForeground) {
@@ -369,14 +375,16 @@ class FloatingProjectionService : Service() {
         }
     }
 
-    /** 悬浮窗内容只有画面（和首帧前的等待提示）：没有边框、圆角、标题条、按钮。 */
+    /** 悬浮窗内容：画面、首帧前的等待提示，以及左侧 Dock 收起/展开的小把手；没有边框和标题条。 */
     private fun buildContent(): FrameLayout {
+        // 继承全屏投屏页里收起 Dock 的选择；悬浮窗按固定矩形等比缩放，不能把 16:9 画面压扁/拉长。
+        dockHidden = AppSettings(this).hideDock
         val projection = ProjectionView(this).apply {
             // 悬浮窗没有 Activity 的 Window，藏系统栏那套用不上；触摸照常工作。
-            // 不按视频比例留黑边，直接铺满迪粉桌面留出的固定矩形（宽高比未必和手机画面一致）。
-            // 也不启用 hideDock：悬浮窗本身没有展开按钮，且负坐标的 SurfaceView 依赖窗口边界裁剪，不在这里冒险。
+            // 收起 Dock 时也不拉伸：迪粉桌面留的固定区域宽高比和手机画面不同，等比缩放才不变形。
             immersive = false
-            fillVideo = true
+            stretchDockCrop = false
+            hideDock = dockHidden
             onInput = { input -> deliverInput(input) }
         }
         projectionView = projection
@@ -390,6 +398,16 @@ class FloatingProjectionService : Service() {
         }
         waitingText = waiting
 
+        val toggle = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { setDockHidden(!dockHidden) }
+        }
+        dockToggle = toggle
+
         return FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(projection, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -401,7 +419,57 @@ class FloatingProjectionService : Service() {
                     Gravity.CENTER,
                 ),
             )
+            addView(
+                toggle,
+                FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.START),
+            )
+            updateDockToggle()
         }
+    }
+
+    /** 收起 Dock 后只留左边缘的窄把手，展开时是盖在 Dock 左上角的圆形按钮；样式和投屏页一致。 */
+    private fun updateDockToggle() {
+        val toggle = dockToggle ?: return
+        val lp = toggle.layoutParams as? FrameLayout.LayoutParams
+            ?: FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP or Gravity.START)
+        val radius = dp(8).toFloat()
+        if (dockHidden) {
+            lp.width = dp(16)
+            lp.height = dp(52)
+            lp.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            lp.leftMargin = 0
+            lp.topMargin = 0
+            toggle.text = "›"
+            toggle.textSize = 16f
+            toggle.contentDescription = getString(R.string.projection_dock_expand)
+            toggle.background = GradientDrawable().apply {
+                setColor(0x66000000.toInt())
+                cornerRadii = floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
+            }
+        } else {
+            lp.width = dp(30)
+            lp.height = dp(30)
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.leftMargin = dp(4)
+            lp.topMargin = dp(12)
+            toggle.text = "‹"
+            toggle.textSize = 22f
+            toggle.contentDescription = getString(R.string.projection_dock_collapse)
+            toggle.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x66000000.toInt())
+            }
+        }
+        toggle.layoutParams = lp
+    }
+
+    /** 切换悬浮窗的 Dock 隐藏状态，并记进设置，和全屏投屏页共用同一个选择。 */
+    private fun setDockHidden(hidden: Boolean) {
+        if (dockHidden == hidden) return
+        dockHidden = hidden
+        AppSettings(this).hideDock = hidden
+        projectionView?.hideDock = hidden
+        updateDockToggle()
     }
 
     /** 悬浮窗里的触摸交给当前来源的调度，换算成回控事件发给手机。没有来源时丢弃。 */
