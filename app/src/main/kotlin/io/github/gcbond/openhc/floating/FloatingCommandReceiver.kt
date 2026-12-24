@@ -7,7 +7,8 @@ import android.content.Intent
 /**
  * 悬浮投屏的外部命令入口，兼容魔改高德（高德迪粉版）的悬浮地图广播协议：
  *
- * - `com.autonavi.plus.showmap`：按 extra 里的 x/y/w/h（也认 left/top/width/height、right/bottom）把悬浮画面摆到指定矩形；
+ * - `com.autonavi.plus.showmap`：按 extra 里的矩形把悬浮画面摆过去。原始协议 x/y 是左上角、w/h 是右下角**边界**
+ *   （不是宽高）；也认 left/top/width/height、right/bottom 等写法，解析规则见 [FloatingBounds]；
  * - `com.autonavi.plus.closemap`：收起悬浮画面。
  *
  * 迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc` 后，回到桌面时就会按它自己的悬浮地图区域发这套广播，

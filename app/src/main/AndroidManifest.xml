@@ -164,7 +164,8 @@
 
         <!--
             悬浮投屏：把投屏画面放进系统悬浮窗（TYPE_APPLICATION_OVERLAY），悬浮在桌面或其他应用上。
-            要 SYSTEM_ALERT_WINDOW 权限（设置 → 启动里那个），入口在投屏页右上角。
+            要 SYSTEM_ALERT_WINDOW 权限；入口由迪粉桌面「返回主页」发 showmap 广播触发，没有应用内入口，
+            缺权限时收到 showmap 会发一条可点击的通知跳去系统设置授权。
             前台服务（connectedDevice 类型，和 ConnectionService 一样）：悬浮窗要盖在别的应用上，
             应用退到后台后普通后台服务会被系统收掉，所以自己进前台挂一条「正在悬浮投屏」通知。
         -->
@@ -175,7 +176,8 @@
 
         <!--
             悬浮投屏的外部命令：兼容迪粉桌面/魔改高德的悬浮地图广播（showmap / closemap）。
-            在迪粉桌面「悬浮【高德地图】包名」里填 io.github.gcbond.openhc，桌面就会按自己的悬浮区域发坐标。
+            在迪粉桌面「悬浮【高德地图】包名」里填 io.github.gcbond.openhc，桌面就会按自己的悬浮区域发坐标
+            （x/y 为左上角，w/h 为右下角边界，见 FloatingBounds）。
             接收器必须导出才能收到别的应用的广播；只暴露高德协议这两个 action，收到时会先检查有没有连接在投屏。
             安卓 8+ 的隐式广播由 OpenHcApp 动态注册的那一份接收，避免重复处理。
         -->

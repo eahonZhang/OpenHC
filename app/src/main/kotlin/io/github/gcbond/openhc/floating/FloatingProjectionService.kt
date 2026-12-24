@@ -11,7 +11,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -41,6 +40,7 @@ import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionView
+import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
  *   把迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc`，桌面就会把留好的固定位置（白框）发过来，
  *   和悬浮版高德一样自动停靠，并记住这个矩形；`closemap` 时收起。
  *   注意高德原协议里 x/y 是左上角、w/h 是**右下角边界**（不是宽高），解析见 [FloatingBounds]。
- * - 没收到过矩形时（应用内按钮直接开）默认贴右侧停靠（屏宽 62%，按画面比例算高，垂直居中）。
+ * - 没收到过矩形（或矩形被判为整屏占位值）时默认贴右侧停靠（屏宽 62%，按画面比例算高，垂直居中）。
  *
  * 为什么是前台服务：悬浮窗要长期盖在桌面/别的应用上，此时 OpenHC 已经退到后台，普通后台服务在安卓 8+
  * 很快会被系统收掉。和 ConnectionService 一样进前台（connectedDevice 类型），通知栏挂一条「正在悬浮投屏」，
@@ -121,6 +121,7 @@ class FloatingProjectionService : Service() {
         current = this
         runningFlow.value = true
         createChannel()
+        NotificationManagerCompat.from(this).cancel(PERMISSION_NOTIFICATION_ID)
         // 用 startForegroundService 起的服务必须先尽快进前台，后面加窗口失败也来得及收尾。
         if (!enterForeground()) {
             stopSelf()
@@ -198,7 +199,7 @@ class FloatingProjectionService : Service() {
                 fixedRect = sanitized
                 saveRect(this, sanitized)
             } else {
-                Log.w(TAG, "外部矩形 ${rect.left},${rect.top} ${rect.width()}x${rect.height()} 接近整屏，忽略，按默认停靠")
+                Log.w(TAG, "外部矩形 ${rect.left},${rect.top} ${rect.width()}x${rect.height()} 接近整屏，忽略")
             }
         }
         val p = params ?: return
@@ -219,13 +220,7 @@ class FloatingProjectionService : Service() {
         false
     }
 
-    private fun createChannel() {
-        val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
-            .setName(getString(R.string.floating_notification_channel))
-            .setShowBadge(false)
-            .build()
-        NotificationManagerCompat.from(this).createNotificationChannel(channel)
-    }
+    private fun createChannel() = ensureChannel(this)
 
     private fun stopPendingIntent(): PendingIntent {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -447,8 +442,7 @@ class FloatingProjectionService : Service() {
     /** 外部矩形是否几乎占满整屏（多半是占位/错误值，不是桌面留的悬浮区域）。 */
     private fun coversScreen(rect: Rect): Boolean {
         val screen = this.screen ?: DeviceInfo.screen(this)
-        return rect.width() >= (screen.width * FULL_SCREEN_RATIO).toInt() &&
-            rect.height() >= (screen.height * FULL_SCREEN_RATIO).toInt()
+        return FloatingBounds.coversScreen(rect.width(), rect.height(), screen.width, screen.height)
     }
 
     /** 外部矩形先排除接近整屏的值，再钳进屏幕；接近整屏返回 null（改用默认停靠）。 */
@@ -508,14 +502,12 @@ class FloatingProjectionService : Service() {
         private const val TAG = "OpenHC-Floating"
         private const val CHANNEL_ID = "floating"
         private const val NOTIFICATION_ID = 3
+        private const val PERMISSION_NOTIFICATION_ID = 4
         private const val ACTION_STOP = "io.github.gcbond.openhc.action.STOP_FLOAT_SERVICE"
 
         /** 默认停靠宽度（相对车机屏宽）。 */
         private const val DOCK_WIDTH_RATIO = 0.62f
         private const val MARGIN_DP = 12
-
-        /** 外部矩形宽高都达到屏幕这个比例就当成整屏占位值丢掉。 */
-        private const val FULL_SCREEN_RATIO = 0.95f
 
         /** 保存矩形的语义版本：v2 起 x/y/w/h 按“左上/右下边界”解析。 */
         private const val KEY_RECT_VERSION = "rect_version"
@@ -542,43 +534,6 @@ class FloatingProjectionService : Service() {
         @Volatile
         private var pendingRect: Rect? = null
 
-        /**
-         * 悬浮投屏入口（应用内按钮）：有权限就直接起服务；没权限提示并引导到系统设置页。返回有没有真的开始。
-         * 界面线程调用。
-         */
-        fun startOrGuide(context: Context): Boolean {
-            if (runningFlow.value) {
-                Log.i(TAG, "悬浮投屏已经在跑了，忽略重复点击")
-                return true
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
-                Log.i(TAG, "没有悬浮窗权限，引导去系统设置")
-                Toast.makeText(context, R.string.floating_no_permission, Toast.LENGTH_LONG).show()
-                try {
-                    context.startActivity(
-                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                } catch (e: RuntimeException) {
-                    Log.w(TAG, "打不开悬浮窗设置页：${e.message}")
-                }
-                return false
-            }
-            // 应用内入口按默认右侧停靠启动：清掉上次外部（迪粉桌面）留下的固定矩形；
-            // 回到桌面后迪粉桌面再发 showmap 时会重新定位并记住。
-            clearSavedRect(context)
-            pendingRect = null
-            return try {
-                Log.i(TAG, "启动悬浮投屏服务")
-                ContextCompat.startForegroundService(context, Intent(context, FloatingProjectionService::class.java))
-                true
-            } catch (e: RuntimeException) {
-                Log.e(TAG, "起不了悬浮投屏", e)
-                Toast.makeText(context, R.string.floating_start_failed, Toast.LENGTH_LONG).show()
-                false
-            }
-        }
-
         /** 收回悬浮画面：停掉服务，投屏页自动重新拿到画面。 */
         fun stop(context: Context) {
             Log.i(TAG, "请求收回悬浮画面")
@@ -594,7 +549,8 @@ class FloatingProjectionService : Service() {
             val detail = map.entries.joinToString(", ") { (key, value) ->
                 "$key=${value?.javaClass?.simpleName}:$value"
             }.ifEmpty { "无 extras" }
-            val bounds = FloatingBounds.parse(map)
+            val screen = DeviceInfo.screen(context)
+            val bounds = FloatingBounds.parse(map, screen.width, screen.height)
             val rect = bounds?.let { Rect(it.left, it.top, it.right, it.bottom) }
             Log.i(
                 TAG,
@@ -617,11 +573,13 @@ class FloatingProjectionService : Service() {
                 Log.i(TAG, "收到 showmap 但当前没有连接在投屏，忽略")
                 return
             }
-            pendingRect = rect ?: loadSavedRect(app)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(app)) {
-                Log.w(TAG, "收到 showmap 但没有悬浮窗权限，忽略")
+                Log.w(TAG, "收到 showmap 但没有悬浮窗权限，提示用户授权")
+                notifyMissingPermission(app)
                 return
             }
+            NotificationManagerCompat.from(app).cancel(PERMISSION_NOTIFICATION_ID)
+            pendingRect = rect ?: loadSavedRect(app)
             try {
                 ContextCompat.startForegroundService(app, Intent(app, FloatingProjectionService::class.java))
             } catch (e: RuntimeException) {
@@ -651,11 +609,36 @@ class FloatingProjectionService : Service() {
                 .apply()
         }
 
-        private fun clearSavedRect(context: Context) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .remove(KEY_RECT_VERSION)
-                .remove(KEY_X).remove(KEY_Y).remove(KEY_W).remove(KEY_H)
-                .apply()
+        private fun ensureChannel(context: Context) {
+            val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+                .setName(context.getString(R.string.floating_notification_channel))
+                .setShowBadge(false)
+                .build()
+            NotificationManagerCompat.from(context).createNotificationChannel(channel)
+        }
+
+        /** 没有悬浮窗权限时给一条可点击的通知（点了去系统设置授权），并弹 Toast，避免 showmap 静默失败。 */
+        private fun notifyMissingPermission(context: Context) {
+            ensureChannel(context)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val settings = BootStart.overlaySettingsIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pending = PendingIntent.getActivity(context, 2, settings, flags)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(context.getString(R.string.floating_permission_title))
+                .setContentText(context.getString(R.string.floating_permission_text))
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .build()
+            try {
+                NotificationManagerCompat.from(context).notify(PERMISSION_NOTIFICATION_ID, notification)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "发悬浮窗权限提示通知失败：${e.message}")
+            }
+            Toast.makeText(context, R.string.floating_no_permission, Toast.LENGTH_LONG).show()
         }
 
         private fun loadSavedRect(context: Context): Rect? {
