@@ -56,9 +56,10 @@ import kotlinx.coroutines.launch
  * 触摸直接回控手机。需要「显示在其他应用上层」（SYSTEM_ALERT_WINDOW）权限。
  *
  * 位置和大小：
- * - 外部命令（迪粉桌面/魔改高德的 `com.autonavi.plus.showmap` 广播）带了 x/y/w/h 时，窗口就摆在那个矩形里——
- *   把迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc`，桌面就会把留好的固定位置发过来，
+ * - 外部命令（迪粉桌面/魔改高德的 `com.autonavi.plus.showmap` 广播）带了矩形坐标时，窗口就摆在那个矩形里——
+ *   把迪粉桌面「悬浮【高德地图】包名」设成 `io.github.gcbond.openhc`，桌面就会把留好的固定位置（白框）发过来，
  *   和悬浮版高德一样自动停靠，并记住这个矩形；`closemap` 时收起。
+ *   注意高德原协议里 x/y 是左上角、w/h 是**右下角边界**（不是宽高），解析见 [FloatingBounds]。
  * - 没收到过矩形时（应用内按钮直接开）默认贴右侧停靠（屏宽 62%，按画面比例算高，垂直居中）。
  *
  * 为什么是前台服务：悬浮窗要长期盖在桌面/别的应用上，此时 OpenHC 已经退到后台，普通后台服务在安卓 8+
@@ -516,6 +517,10 @@ class FloatingProjectionService : Service() {
         /** 外部矩形宽高都达到屏幕这个比例就当成整屏占位值丢掉。 */
         private const val FULL_SCREEN_RATIO = 0.95f
 
+        /** 保存矩形的语义版本：v2 起 x/y/w/h 按“左上/右下边界”解析。 */
+        private const val KEY_RECT_VERSION = "rect_version"
+        private const val RECT_VERSION = 2
+
         /** 绑定解码器后重新声明 Surface 所有权兜底的延迟：盖过投屏页销毁事件的迟到时序（见 [bindDecoder]）。 */
         private val REASSERT_DELAYS_MS = longArrayOf(120L, 650L)
 
@@ -583,12 +588,19 @@ class FloatingProjectionService : Service() {
         /** 外部 showmap：解析矩形并让悬浮窗按它停靠（服务没跑就起服务）。 */
         fun onShowCommand(context: Context, intent: Intent) {
             val extras = intent.extras
-            val detail = extras?.keySet()?.joinToString(", ") { key ->
-                val value = extras.get(key)
+            val map: Map<String, Any?> = buildMap {
+                extras?.keySet()?.forEach { key -> put(key, extras.get(key)) }
+            }
+            val detail = map.entries.joinToString(", ") { (key, value) ->
                 "$key=${value?.javaClass?.simpleName}:$value"
-            } ?: "无 extras"
-            val rect = parseBounds(intent)
-            Log.i(TAG, "收到 showmap 参数[$detail] → 矩形 ${rect?.let { "${it.left},${it.top} ${it.width()}x${it.height()}" } ?: "无"}")
+            }.ifEmpty { "无 extras" }
+            val bounds = FloatingBounds.parse(map)
+            val rect = bounds?.let { Rect(it.left, it.top, it.right, it.bottom) }
+            Log.i(
+                TAG,
+                "收到 showmap 参数[$detail] → 矩形 " +
+                    (bounds?.let { "${it.left},${it.top}..${it.right},${it.bottom}（${it.width}x${it.height}）" } ?: "无"),
+            )
             requestShow(context.applicationContext, rect)
         }
 
@@ -629,45 +641,9 @@ class FloatingProjectionService : Service() {
             if (runningFlow.value) stop(context)
         }
 
-        /**
-         * 从 showmap 广播里读矩形：支持 x/y/w/h、left/top/width/height、x/y/right/bottom、left/top/right/bottom 几种写法。
-         * 多套别名同时存在且值不同时取面积最小的一套：有的发送方会把整屏占位值塞进其中一组，真实固定区在另一组。
-         */
-        private fun parseBounds(intent: Intent): Rect? {
-            fun extra(key: String): Int? {
-                val raw = intent.extras?.get(key) ?: return null
-                return when (raw) {
-                    is Int -> raw
-                    is Long -> raw.toInt()
-                    is Float -> raw.toInt()
-                    is Double -> raw.toInt()
-                    is String -> raw.toIntOrNull()
-                    else -> null
-                }
-            }
-            fun rect(left: Int?, top: Int?, width: Int?, height: Int?): Rect? =
-                if (left != null && top != null && width != null && height != null && width > 0 && height > 0) {
-                    Rect(left, top, left + width, top + height)
-                } else {
-                    null
-                }
-            val x = extra("x")
-            val y = extra("y")
-            val left = extra("left")
-            val top = extra("top")
-            val right = extra("right")
-            val bottom = extra("bottom")
-            val candidates = listOfNotNull(
-                rect(x, y, extra("w"), extra("h")),
-                rect(left, top, extra("width"), extra("height")),
-                if (x != null && y != null && right != null && bottom != null) rect(x, y, right - x, bottom - y) else null,
-                if (left != null && top != null && right != null && bottom != null) rect(left, top, right - left, bottom - top) else null,
-            )
-            return candidates.minByOrNull { it.width().toLong() * it.height().toLong() }
-        }
-
         private fun saveRect(context: Context, rect: Rect) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_RECT_VERSION, RECT_VERSION)
                 .putInt(KEY_X, rect.left)
                 .putInt(KEY_Y, rect.top)
                 .putInt(KEY_W, rect.width())
@@ -677,12 +653,15 @@ class FloatingProjectionService : Service() {
 
         private fun clearSavedRect(context: Context) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(KEY_RECT_VERSION)
                 .remove(KEY_X).remove(KEY_Y).remove(KEY_W).remove(KEY_H)
                 .apply()
         }
 
         private fun loadSavedRect(context: Context): Rect? {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            // 2.0 之前把 showmap 的 w/h 当宽高解析，可能存下过“几乎整屏”的错误矩形；版本不符就丢弃。
+            if (p.getInt(KEY_RECT_VERSION, 0) != RECT_VERSION) return null
             val w = p.getInt(KEY_W, 0)
             val h = p.getInt(KEY_H, 0)
             if (w <= 0 || h <= 0) return null
