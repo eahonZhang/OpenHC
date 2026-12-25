@@ -8,6 +8,7 @@ import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.diagnostics.LogRecorder
 import io.github.gcbond.openhc.floating.FloatingCommandReceiver
+import io.github.gcbond.openhc.floating.FloatingProjectionService
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.ProjectionSurfacer
 import io.github.gcbond.openhc.wireless.LePairingNames
@@ -34,7 +35,10 @@ class OpenHcApp : Application() {
             resumeWiredWaiting = { connection.start() },
             phoneOnCable = { BootStart.phonePlugged(this) },
         ).also { controller ->
-            controller.addHostListener { surfacer.onStateChanged() }
+            controller.addHostListener {
+                surfacer.onStateChanged()
+                FloatingProjectionService.onConnectionStateChanged(this@OpenHcApp)
+            }
         }
     }
 
@@ -76,6 +80,7 @@ class OpenHcApp : Application() {
         connection.addHostListener {
             wireless.onWiredChanged()
             surfacer.onStateChanged()
+            FloatingProjectionService.onConnectionStateChanged(this)
         }
         // 「补全手机蓝牙配对」上次没改回去的车机蓝牙名称（进程中途没了）：现在改回去，蓝牙关着就等它打开。
         LePairingNames.restoreIfNeeded(this, "应用启动")
