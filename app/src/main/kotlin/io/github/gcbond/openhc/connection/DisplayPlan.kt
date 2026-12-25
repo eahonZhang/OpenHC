@@ -65,7 +65,7 @@ object DisplayPlan {
 
     const val DEFAULT_UI_SCALE = 100
 
-    private const val BASE_DPI = 160.0
+    internal const val BASE_DPI = 160.0
     private const val MIN_DPI = 60
 
     /** 大约几秒一个关键帧。 */
@@ -92,9 +92,7 @@ object DisplayPlan {
         }
         val width = even(rawW)
         val height = even(rawH)
-        // 车机把画面等比放大到屏幕上的倍数。
-        val displayScale = minOf(screen.width.toDouble() / width, screen.height.toDouble() / height)
-        val dpi = max(MIN_DPI, (screen.densityDpi / displayScale * uiScalePercent / 100.0).roundToInt())
+        val dpi = declaredDpi(screen, width, height, uiScalePercent)
         val fps = if (fpsSetting > 0) fpsSetting else screen.autoFps
         return DisplaySettings(
             width = width,
@@ -104,6 +102,16 @@ object DisplayPlan {
             density = dpi / BASE_DPI,
             gop = keyFrameInterval(fps),
         )
+    }
+
+    /**
+     * 声明给手机的 DPI：车机把画面等比缩放到屏幕上（[videoWidth]×[videoHeight] 对整块屏幕的倍数），
+     * DPI 按反比调整，保证 UI 元素在车机屏上的实际大小不变；再乘「界面大小」百分比。
+     * 悬浮窗裁剪 Dock、计算画布时也要用同一个值（见 [io.github.gcbond.openhc.projection.DockCrop]）。
+     */
+    internal fun declaredDpi(screen: ScreenSpec, videoWidth: Int, videoHeight: Int, uiScalePercent: Int): Int {
+        val displayScale = minOf(screen.width.toDouble() / videoWidth, screen.height.toDouble() / videoHeight)
+        return max(MIN_DPI, (screen.densityDpi / displayScale * uiScalePercent / 100.0).roundToInt())
     }
 
     /**

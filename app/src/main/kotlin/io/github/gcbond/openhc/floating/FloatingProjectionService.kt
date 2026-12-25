@@ -40,6 +40,7 @@ import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.projection.DockCrop
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.startup.BootStart
@@ -395,15 +396,19 @@ class FloatingProjectionService : Service() {
         }
     }
 
-    /** 当前 Dock 收起/展开状态下，算画布和判断比例要裁掉多少左侧画面。 */
-    private fun currentCropFraction(): Float =
-        if (source == Source.WIRELESS && dockHidden) ProjectionView.dockCropRatio(this) else 0f
+    /** 当前 Dock 收起/展开状态下，算画布和判断比例要裁掉多少左侧画面（按 Dock 固定 dp 宽度的像素值算）。 */
+    private fun currentCropFraction(videoWidth: Int, videoHeight: Int): Float {
+        if (source != Source.WIRELESS || !dockHidden) return 0f
+        if (videoWidth <= 0 || videoHeight <= 0) return 0f
+        val screen = this.screen ?: DeviceInfo.screen(this)
+        return DockCrop.fraction(videoWidth, videoHeight, screen, AppSettings(this).uiScalePercent)
+    }
 
     /** 当前视频裁掉左侧 Dock 后，宽高比是否已经和悬浮框一致。 */
     private fun canvasMatchesBox(videoWidth: Int, videoHeight: Int): Boolean {
         val rect = fixedRect ?: return false
         if (videoWidth <= 0 || videoHeight <= 0 || rect.height() <= 0) return false
-        val crop = currentCropFraction()
+        val crop = currentCropFraction(videoWidth, videoHeight)
         val shownAspect = videoWidth * (1.0 - crop) / videoHeight
         val boxAspect = rect.width().toDouble() / rect.height()
         return kotlin.math.abs(shownAspect - boxAspect) / boxAspect <= CANVAS_MATCH_TOLERANCE
@@ -421,13 +426,19 @@ class FloatingProjectionService : Service() {
             return
         }
         val screen = this.screen ?: DeviceInfo.screen(this)
-        val crop = currentCropFraction()
-        val want = FloatingCanvas.specFor(rect.width(), rect.height(), screen, crop) ?: return
+        val want = FloatingCanvas.specFor(
+            rect.width(),
+            rect.height(),
+            screen,
+            AppSettings(this).uiScalePercent,
+            dockHidden,
+        ) ?: return
         if (FloatingCanvas.current == want) return
         Log.i(
             TAG,
-            "按悬浮框 ${rect.width()}x${rect.height()} 重排画布：${want.width}x${want.height}，裁 Dock ${(crop * 100).toInt()}%" +
-                "（Dock ${if (dockHidden) "收起" else "展开"}）",
+            "按悬浮框 ${rect.width()}x${rect.height()} 重排画布：${want.width}x${want.height}，" +
+                "裁 Dock ${(want.cropLeftFraction * 100).toInt()}%（约 ${DockCrop.roundedPixels(want.width, want.height, screen, AppSettings(this).uiScalePercent)}px，" +
+                "Dock ${if (dockHidden) "收起" else "展开"}）",
         )
         FloatingCanvas.current = want
         if (canvasSwitching) {

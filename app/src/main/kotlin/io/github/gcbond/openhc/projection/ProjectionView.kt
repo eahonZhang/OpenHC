@@ -13,6 +13,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.Window
 import android.widget.FrameLayout
+import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.media.DisplayRefreshRate
 import io.github.gcbond.openhc.platform.media.TouchMapper
@@ -73,8 +74,9 @@ class ProjectionView @JvmOverloads constructor(
     private var barsHidden = false
 
     /**
-     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropRatio] 裁掉；全屏时按 [stretchDockCrop] 拉伸铺满，
-     * 悬浮窗则等比缩放。改变后重新布局，触摸换算跟着新的画面矩形走。任意线程（主线程外会 post 回主线程再改）。
+     * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropFraction] 裁掉；全屏时按 [stretchDockCrop] 拉伸铺满，
+     * 悬浮窗按固定框比例重连画布后也拉伸吃掉取整误差。改变后重新布局，触摸换算跟着新的画面矩形走。
+     * 任意线程（主线程外会 post 回主线程再改）。
      */
     var hideDock: Boolean = false
         set(value) {
@@ -88,10 +90,11 @@ class ProjectionView @JvmOverloads constructor(
         }
 
     /**
-     * Dock 栏占视频宽度的比例：基准 [DOCK_CROP_RATIO] 是界面大小 100% 时的测量值，文字/图标按 dp 排版，
-     * 设置里「界面大小」缩小（声明 DPI 乘百分比）后 Dock 的像素宽度按同一比例变窄，这里跟着缩。
+     * Dock 栏裁成视频宽度的比例。Dock 宽度按 dp 排版，像素宽度只跟声明给手机的 DPI 走：
+     * 悬浮窗按固定框比例重连后画布会变窄，但 DPI 不变，Dock 像素宽度也不变，所以不能写死成视频宽度的百分比。
+     * 在 [setVideoSize] 里按当前视频尺寸、屏幕参数和「界面大小」重算。
      */
-    private val dockCropRatio: Float by lazy { dockCropRatio(context) }
+    private var dockCropFraction: Float = 0f
 
     /**
      * 隐藏 Dock 裁掉左侧后，是否把剩下的画面拉伸铺满视图（全屏投屏页默认 true）。
@@ -149,10 +152,24 @@ class ProjectionView @JvmOverloads constructor(
             post { setVideoSize(width, height) }
             return
         }
-        if (width == videoWidth && height == videoHeight) return
+        val changed = width != videoWidth || height != videoHeight
         videoWidth = width
         videoHeight = height
-        requestLayout()
+        updateDockCropFraction()
+        if (changed) requestLayout()
+    }
+
+    /** 按当前视频尺寸重算 Dock 裁剪比例（Dock 像素宽度只跟声明的 DPI 走，见 [DockCrop]）。 */
+    private fun updateDockCropFraction() {
+        val w = videoWidth
+        val h = videoHeight
+        dockCropFraction = if (w > 0 && h > 0) {
+            val screen = DeviceInfo.screen(context)
+            val uiScale = AppSettings(context).uiScalePercent
+            DockCrop.fraction(w, h, screen, uiScale)
+        } else {
+            0f
+        }
     }
 
     /**
@@ -254,7 +271,7 @@ class ProjectionView @JvmOverloads constructor(
     private fun viewportFor(width: Int, height: Int): VideoViewport? =
         if (width > 0 && height > 0 && videoWidth > 0 && videoHeight > 0) {
             if (hideDock) {
-                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropRatio, stretch = stretchDockCrop)
+                VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropFraction, stretch = stretchDockCrop)
             } else {
                 VideoViewport(width, height, videoWidth, videoHeight)
             }
@@ -296,11 +313,5 @@ class ProjectionView @JvmOverloads constructor(
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         private const val EDGE_SLOP_DP = 24f
 
-        /** HiCar 左侧 Dock 栏占视频宽度的比例（界面大小 100%、1920 宽时约 163 像素；8% 时右侧边框还露一点）。 */
-        const val DOCK_CROP_RATIO = 0.085f
-
-        /** Dock 裁剪比例跟着「界面大小」走，悬浮窗算画布比例时也要用同一个值。 */
-        fun dockCropRatio(context: android.content.Context): Float =
-            DOCK_CROP_RATIO * AppSettings(context).uiScalePercent / 100f
     }
 }

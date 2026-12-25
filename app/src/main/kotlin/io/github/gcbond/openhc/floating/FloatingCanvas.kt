@@ -1,6 +1,8 @@
 package io.github.gcbond.openhc.floating
 
 import io.github.gcbond.openhc.connection.ScreenSpec
+import io.github.gcbond.openhc.projection.DockCrop
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -15,14 +17,16 @@ import kotlin.math.roundToInt
  * 悬浮窗出现时把这里的 [current] 设成目标画布，[io.github.gcbond.openhc.connection.DisplayPlan] 连接时改用这个
  * 尺寸，再让无线控制器断开重连一次；悬浮窗收起时清掉，下次连接恢复车机屏幕的原始画布。
  *
- * 画布按**收起左侧 HiCar Dock 之后的可见区域**匹配悬浮框：手机重排时会留出一条 Dock，显示时裁掉它，
- * 剩下的正文正好填满框。所以悬浮窗固定隐藏 Dock。
+ * Dock 收起时画布按**裁掉左侧 HiCar Dock 之后的可见区域**匹配悬浮框：Dock 栏是固定 dp 宽度，
+ * 对应的视频像素宽度只跟声明 DPI 走（见 [DockCrop]），不能写死成画布宽度的百分比——画布重连变窄后
+ * 同样的百分比会少裁一截，露出 Dock 右边框。所以这里按像素加上 Dock 宽度来算画布。
+ * 悬浮窗固定隐藏 Dock，所以收起时按带 Dock 的画布算，展开时按完整画布算。
  */
 object FloatingCanvas {
 
     /**
      * 悬浮时临时声明的画布。宽度包含左侧会被裁掉的 Dock。
-     * [cropLeftFraction] 是生成它时用的 Dock 裁剪比例，便于校验。
+     * [cropLeftFraction] 是这份画布对应的 Dock 裁剪比例，生成时按 [DockCrop] 算好，便于校验和日志。
      */
     data class Spec(
         val width: Int,
@@ -41,24 +45,72 @@ object FloatingCanvas {
     /**
      * 按悬浮框尺寸算 HiCar 画布：短边沿用屏幕短边（通常 1080），长边不超过屏幕长边，
      * 最终宽高取偶数（H.264 编码按宏块）。框比例不合适时可能返回 null（非法尺寸）。
+     *
+     * [dockHidden] 为 true 时画布宽 = 框比例算出的可见宽度 + Dock 实际像素宽度（其中左侧 Dock 会被裁掉）；
+     * 为 false 时整幅画布直接按框比例算。Dock 像素宽度依赖最终画布尺寸（声明 DPI 随画布缩放变），迭代几轮收敛。
      */
-    fun specFor(boxWidth: Int, boxHeight: Int, screen: ScreenSpec, cropLeftFraction: Float): Spec? {
+    fun specFor(
+        boxWidth: Int,
+        boxHeight: Int,
+        screen: ScreenSpec,
+        uiScalePercent: Int,
+        dockHidden: Boolean,
+    ): Spec? {
         if (boxWidth <= 0 || boxHeight <= 0 || screen.width <= 0 || screen.height <= 0) return null
-        val crop = cropLeftFraction.coerceIn(0f, 0.5f)
-        // 画布（含 Dock）要比可见区宽，这样裁掉 Dock 之后剩下的可见区和框同比例。
-        val visibleAspect = boxWidth.toDouble() / boxHeight
-        val canvasAspect = visibleAspect / (1.0 - crop)
+        if (uiScalePercent !in 1..100) return null
+        val boxAspect = boxWidth.toDouble() / boxHeight
         val shortSide = min(screen.width, screen.height).toDouble()
         val maxLongSide = max(screen.width, screen.height).toDouble()
 
+        if (!dockHidden) return pureAspectSpec(boxAspect, shortSide, maxLongSide)
+
+        // 初始 Dock 像素宽度按屏幕原画布（DPI 不缩放）估一个，再随最终画布尺寸迭代修正。
+        var dockPx = DockCrop.dockPixels(screen.width, screen.height, screen, uiScalePercent)
+        var w = 0.0
+        var h = 0.0
+        repeat(6) {
+            if (boxAspect >= 1.0) {
+                // 横向框：可见高度先占满短边，宽度 = 可见宽 + Dock。
+                h = shortSide
+                w = boxAspect * h + dockPx
+                if (w > maxLongSide) {
+                    w = maxLongSide
+                    h = (w - dockPx) / boxAspect
+                }
+            } else {
+                // 竖向框：可见宽度先占满短边，高度按框比例算，再加 Dock。
+                h = shortSide / boxAspect
+                if (h > maxLongSide) h = maxLongSide
+                w = boxAspect * h + dockPx
+                if (w > maxLongSide) {
+                    w = maxLongSide
+                    h = (w - dockPx) / boxAspect
+                }
+            }
+            val nextPx = DockCrop.dockPixels(even(w), even(h), screen, uiScalePercent)
+            if (abs(nextPx - dockPx) < 0.01f) {
+                dockPx = nextPx
+                return@repeat
+            }
+            dockPx = nextPx
+        }
+        val width = even(w)
+        val height = even(h)
+        if (width < 2 || height < 2) return null
+        val crop = DockCrop.fraction(width, height, screen, uiScalePercent)
+        return Spec(width, height, crop)
+    }
+
+    /** Dock 展开时整幅画面直接按框比例缩放，短边取屏幕短边，长边封顶屏幕长边。 */
+    private fun pureAspectSpec(boxAspect: Double, shortSide: Double, maxLongSide: Double): Spec? {
         var rawW: Double
         var rawH: Double
-        if (canvasAspect >= 1.0) {
+        if (boxAspect >= 1.0) {
             rawH = shortSide
-            rawW = shortSide * canvasAspect
+            rawW = shortSide * boxAspect
         } else {
             rawW = shortSide
-            rawH = shortSide / canvasAspect
+            rawH = shortSide / boxAspect
         }
         val longSide = max(rawW, rawH)
         if (longSide > maxLongSide) {
@@ -69,7 +121,7 @@ object FloatingCanvas {
         val w = even(rawW)
         val h = even(rawH)
         if (w < 2 || h < 2) return null
-        return Spec(w, h, crop)
+        return Spec(w, h, 0f)
     }
 
     private fun even(value: Double): Int {
