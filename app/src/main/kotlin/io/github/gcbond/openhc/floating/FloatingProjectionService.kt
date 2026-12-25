@@ -379,6 +379,16 @@ class FloatingProjectionService : Service() {
             cancelCanvasTimeout()
             FloatingCanvas.current = null
             waitingText?.text = getString(R.string.floating_waiting)
+            // 重连期间点过 Dock：取消按框重排后立即把最后一次选择写进设置，由本次 refresh 继续应用到新来源画面。
+            pendingDockHidden?.let { target ->
+                pendingDockHidden = null
+                if (dockHidden != target) {
+                    Log.i(TAG, "取消按框重排，应用重连期间记下的 Dock 切换：${if (target) "收起" else "展开"}")
+                    dockHidden = target
+                    AppSettings(this).hideDock = target
+                    updateDockToggle()
+                }
+            }
         }
         if (decoder !== boundDecoder || projectionView?.hasDecoder != true) {
             bindDecoder(decoder)
@@ -427,6 +437,7 @@ class FloatingProjectionService : Service() {
                 appliedDockHidden = dockHidden
                 projectionView?.hideDock = dockHidden
                 projectionView?.stretchDockCrop = false
+                applyPendingDock("重连比例未匹配兜底")
             }
         }
         val showWaiting = !ui.firstFrame || canvasSwitching
@@ -549,6 +560,9 @@ class FloatingProjectionService : Service() {
         switchingSpec = null
         switchingFromAttempt = 0
         canvasSwitchRetries = 0
+        pendingDockHidden?.let { target ->
+            Log.i(TAG, "画布重连超时，丢弃重连期间记下的 Dock 切换：${if (target) "收起" else "展开"}")
+        }
         pendingDockHidden = null
         canvasSwitchTimeout = null
         if (ui != null && ui.videoWidth > 0 && ui.videoHeight > 0) {
@@ -739,14 +753,39 @@ class FloatingProjectionService : Service() {
         AppSettings(this).hideDock = hidden
         updateDockToggle()
         syncCanvasSpec()
+        if (!canvasSwitching) {
+            // 没有启动画布重连（有线、没有固定框或画布不用变）：立即应用到当前画面；
+            // 不能用下一次 refresh 兜底，否则不进状态变化时按钮看起来没反应。
+            applyDockToView()
+        }
     }
 
-    /** 重连完成后补做重连期间记下的 Dock 切换（只做最后一次，最多再重连一次）。 */
-    private fun applyPendingDock() {
+    /** 把刚写入的 Dock 状态同步到当前正在显示的画面（不重启连接）。 */
+    private fun applyDockToView() {
+        when (source) {
+            Source.WIRELESS -> {
+                val ui = wirelessState?.takeIf { it.phase == WirelessPhase.PROJECTING }?.projection
+                if (ui != null) {
+                    syncProjectionToCanvas(ui)
+                } else {
+                    appliedDockHidden = dockHidden
+                    projectionView?.hideDock = dockHidden
+                }
+            }
+            Source.WIRED -> syncProjectionToCanvas(wiredState)
+            null -> {
+                appliedDockHidden = dockHidden
+                projectionView?.hideDock = dockHidden
+            }
+        }
+    }
+
+    /** 重连结束后补做重连期间记下的 Dock 切换（只做最后一次，最多再重连一次）。 */
+    private fun applyPendingDock(why: String = "上一轮画布重连完成") {
         val target = pendingDockHidden ?: return
         pendingDockHidden = null
         if (dockHidden == target) return
-        Log.i(TAG, "上一轮画布重连完成，补切 Dock：${if (target) "收起" else "展开"}")
+        Log.i(TAG, "$why，补切 Dock：${if (target) "收起" else "展开"}")
         applyDockHidden(target)
     }
 
