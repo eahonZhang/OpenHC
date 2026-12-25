@@ -18,6 +18,7 @@ import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.media.DisplayRefreshRate
 import io.github.gcbond.openhc.platform.media.TouchMapper
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoViewport
 import io.github.gcbond.openhc.platform.media.onMotionEvent
 import io.github.gcbond.openhc.settings.AppSettings
@@ -72,6 +73,9 @@ class ProjectionView @JvmOverloads constructor(
     private var videoWidth = 0
     private var videoHeight = 0
     private var barsHidden = false
+
+    /** 上一次记下的布局摘要，避免 onLayout 重入时重复写日志。 */
+    private var lastLayoutLog: String? = null
 
     /**
      * 是否隐藏 HiCar 画面左侧的 Dock 栏：把视频最左边 [dockCropFraction] 裁掉；全屏时按 [stretchDockCrop] 拉伸铺满，
@@ -153,9 +157,22 @@ class ProjectionView @JvmOverloads constructor(
             return
         }
         val changed = width != videoWidth || height != videoHeight
+        val oldCrop = dockCropFraction
         videoWidth = width
         videoHeight = height
         updateDockCropFraction()
+        val cropChanged = dockCropFraction != oldCrop
+        if (changed || cropChanged) {
+            Log.i(
+                TAG,
+                "setVideoSize ${width}x${height}：尺寸变化=$changed，Dock 裁剪 $oldCrop -> $dockCropFraction" +
+                    "（约 ${(oldCrop * width).toInt()}px -> ${(dockCropFraction * width).toInt()}px），" +
+                    "requestLayout=$changed（hideDock=$hideDock，stretch=$stretchDockCrop）",
+            )
+        }
+        if (cropChanged && !changed) {
+            Log.w(TAG, "Dock 裁剪比例变化但视频尺寸没变，未触发 requestLayout：$oldCrop -> $dockCropFraction")
+        }
         if (changed) requestLayout()
     }
 
@@ -215,6 +232,13 @@ class ProjectionView @JvmOverloads constructor(
         // 显示完整视频帧的 Surface 摆在 viewport 算好的位置（隐藏 Dock 时往左超出视图，由父容器裁掉被裁的那一截），
         // 触摸按可见部分（viewport）换算。
         val viewport = viewportFor(right - left, bottom - top)
+        val layoutLog = "onLayout ${right - left}x${bottom - top}：视频 ${videoWidth}x${videoHeight}，" +
+            "hideDock=$hideDock，crop=$dockCropFraction，stretch=$stretchDockCrop，viewport=" +
+            (viewport?.let { "${it.width}x${it.height}@${it.left},${it.top}（sourceLeft=${it.sourceLeft}）" } ?: "无")
+        if (layoutLog != lastLayoutLog) {
+            lastLayoutLog = layoutLog
+            Log.i(TAG, layoutLog)
+        }
         if (viewport != null) {
             surfaceView.layout(
                 viewport.surfaceLeft,
@@ -310,6 +334,8 @@ class ProjectionView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val TAG = "OpenHC-Projection"
+
         /** 按下点在黑边里、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         private const val EDGE_SLOP_DP = 24f
 

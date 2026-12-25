@@ -69,6 +69,47 @@ class FloatingCanvasTest {
     }
 
     @Test
+    fun canvasMatchesBoxAcrossShapesAndUiScales() {
+        // 各种横框/竖框/触顶框、屏幕密度和界面大小下，裁掉 Dock 后的可见比例都要和框一致；
+        // 同时 Dock 裁剪像素必须等于 DockCrop 按最终画布尺寸算出的值（验证 specFor 迭代收敛）。
+        val screens = listOf(
+            screen,
+            ScreenSpec(width = 1280, height = 720, densityDpi = 160, autoFps = 60),
+            ScreenSpec(width = 2560, height = 1600, densityDpi = 320, autoFps = 60),
+            ScreenSpec(width = 2560, height = 1440, densityDpi = 320, autoFps = 60),
+        )
+        val boxes = listOf(
+            1064 to 744,
+            744 to 1064,
+            1600 to 700,
+            1080 to 1080,
+            1400 to 800,
+            800 to 1200,
+        )
+        for (s in screens) {
+            for ((boxW, boxH) in boxes) {
+                for (ui in listOf(100, 85, 75, 65)) {
+                    for (hidden in listOf(true, false)) {
+                        val spec = FloatingCanvas.specFor(boxW, boxH, s, ui, dockHidden = hidden) ?: continue
+                        val boxAspect = boxW.toDouble() / boxH
+                        assertTrue(
+                            abs(spec.visibleAspect - boxAspect) / boxAspect < 0.01,
+                            "框 ${boxW}x$boxH 屏幕 ${s.width}x${s.height}@${s.densityDpi} 界面 $ui% hidden=$hidden 得到 $spec",
+                        )
+                        if (hidden) {
+                            val cropPx = spec.cropLeftFraction * spec.width
+                            val dockPx = DockCrop.dockPixels(spec.width, spec.height, s, ui)
+                            assertEquals(dockPx, cropPx, 0.05f, "Dock 裁剪像素应与最终画布一致")
+                        } else {
+                            assertEquals(0f, spec.cropLeftFraction)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun invalidInputsReturnNull() {
         assertNull(FloatingCanvas.specFor(0, 744, screen, 100, dockHidden = true))
         assertNull(FloatingCanvas.specFor(1064, 744, ScreenSpec(0, 0, 240, 55), 100, dockHidden = true))
