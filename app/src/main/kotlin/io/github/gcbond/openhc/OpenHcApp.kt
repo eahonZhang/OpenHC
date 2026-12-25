@@ -11,6 +11,8 @@ import io.github.gcbond.openhc.floating.FloatingCommandReceiver
 import io.github.gcbond.openhc.floating.FloatingProjectionService
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.ProjectionSurfacer
+import io.github.gcbond.openhc.usb.ExternalBluetoothBootstrap
+import io.github.gcbond.openhc.usb.UsbBluetooth
 import io.github.gcbond.openhc.wireless.LePairingNames
 import io.github.gcbond.openhc.wifi.CarHotspotAuto
 import io.github.gcbond.openhc.wifi.ScanPause
@@ -39,6 +41,8 @@ class OpenHcApp : Application() {
                 surfacer.onStateChanged()
                 FloatingProjectionService.onConnectionStateChanged(this@OpenHcApp)
             }
+            // 控制器创建时 dongle 可能已经就绪（进程启动期间初始化完了）：补一次自动回连。
+            if (UsbBluetooth.isReady()) controller.onExternalBluetoothReady()
         }
     }
 
@@ -84,6 +88,12 @@ class OpenHcApp : Application() {
         }
         // 「补全手机蓝牙配对」上次没改回去的车机蓝牙名称（进程中途没了）：现在改回去，蓝牙关着就等它打开。
         LePairingNames.restoreIfNeeded(this, "应用启动")
+        // dongle 初始化完成后通知无线层恢复「首次启动自动快速回连」。
+        // 必须先挂监听再安装插拔监听：install 时如果 dongle 已经插着会立刻 autoStart，
+        // 初始化完成回调可能来得比这里晚，顺序反了这一枪就打空了（首次启动不自动回连）。
+        UsbBluetooth.readyListener = { wirelessIfCreated?.onExternalBluetoothReady() }
+        // 外置 USB 蓝牙：监听插拔、开机后按设置自动拉起外置蓝牙栈。
+        ExternalBluetoothBootstrap.install(this)
         // 上次暂停了车机 WiFi 扫描、没来得及恢复（进程中途没了）：现在恢复。
         scanPause.recover("应用启动")
         // 上次自动打开的车机热点没来得及关：现在关掉。
