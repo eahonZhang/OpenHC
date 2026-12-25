@@ -1,7 +1,6 @@
 package io.github.gcbond.openhc.connection
 
 import io.github.gcbond.openhc.core.session.DisplaySettings
-import io.github.gcbond.openhc.floating.FloatingCanvas
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -81,11 +80,16 @@ object DisplayPlan {
         resolution: ResolutionChoice,
         fpsSetting: Int,
         uiScalePercent: Int = DEFAULT_UI_SCALE,
+        /**
+         * 调用方显式要求用的临时画布（无线悬浮窗按固定框比例重排手机界面时传入，见
+         * [io.github.gcbond.openhc.floating.FloatingCanvas]）。不传就按 [resolution]；
+         * 不再在 DisplayPlan 里读全局状态，免得有线连接也被悬浮画布带偏。
+         */
+        canvasOverride: ResolutionChoice.Fixed? = null,
     ): DisplaySettings {
         require(screen.width > 0 && screen.height > 0 && screen.densityDpi > 0 && screen.autoFps > 0) { "屏幕参数非法: $screen" }
         require(uiScalePercent in 1..100) { "界面大小只能是 1～100%: $uiScalePercent" }
-        // 悬浮窗需要按固定框比例重排手机界面时，用 [FloatingCanvas] 的临时画布覆盖屏幕尺寸。
-        val effective = FloatingCanvas.current?.let { ResolutionChoice.Fixed(it.width, it.height) } ?: resolution
+        val effective = canvasOverride ?: resolution
         val (rawW, rawH) = when (effective) {
             ResolutionChoice.Auto -> screen.width to screen.height
             is ResolutionChoice.Fixed -> effective.width to effective.height

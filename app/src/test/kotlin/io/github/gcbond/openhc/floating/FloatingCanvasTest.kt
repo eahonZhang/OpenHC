@@ -76,15 +76,25 @@ class FloatingCanvasTest {
     }
 
     @Test
-    fun displayPlanUsesActiveFloatingCanvas() {
-        FloatingCanvas.current = FloatingCanvas.specFor(1064, 744, screen, 100, dockHidden = true)
+    fun displayPlanOnlyUsesFloatingCanvasWhenExplicitlyPassed() {
+        val spec = FloatingCanvas.specFor(1064, 744, screen, 100, dockHidden = true)!!
+        FloatingCanvas.current = spec
         try {
-            val display = DisplayPlan.resolve(screen, ResolutionChoice.Auto, fpsSetting = 0)
+            val display = DisplayPlan.resolve(
+                screen,
+                ResolutionChoice.Auto,
+                fpsSetting = 0,
+                canvasOverride = ResolutionChoice.Fixed(spec.width, spec.height),
+            )
             assertEquals(1718 to 1080, display.width to display.height)
             assertEquals(240, display.dpi, "画布高和屏幕一致，DPI 不被拉伸，保持原屏值")
             // 声明画布含左侧待裁剪的 Dock；裁掉后可见区比例才等于固定框。
-            val shownAspect = display.width * (1 - FloatingCanvas.current!!.cropLeftFraction) / display.height
+            val shownAspect = display.width * (1 - spec.cropLeftFraction) / display.height
             assertTrue(abs(shownAspect - 1064.0 / 744.0) < 0.01)
+
+            // 全局的 FloatingCanvas.current 不能影响没显式传覆盖的画布（有线连接走这里）。
+            val untouched = DisplayPlan.resolve(screen, ResolutionChoice.Auto, fpsSetting = 0)
+            assertEquals(1920 to 1080, untouched.width to untouched.height)
         } finally {
             FloatingCanvas.current = null
         }

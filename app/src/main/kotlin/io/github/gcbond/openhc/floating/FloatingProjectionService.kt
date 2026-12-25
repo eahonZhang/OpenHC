@@ -97,6 +97,9 @@ class FloatingProjectionService : Service() {
     /** 正在按悬浮框比例重连手机（画布变了）：这期间连接断开也不收悬浮窗，等新画面回来。 */
     private var canvasSwitching = false
     private var switchingSpec: FloatingCanvas.Spec? = null
+
+    /** 切换开始时正在用的解码器；换了新解码器才算新画布的视频，旧视频不参与比例判断。 */
+    private var switchingFromDecoder: VideoDecoder? = null
     private var canvasSwitchTimeout: Runnable? = null
 
     /** 画布重连失败主动收起时不要再触发「恢复全屏画布」的重连。 */
@@ -201,6 +204,7 @@ class FloatingProjectionService : Service() {
         source = null
         canvasSwitching = false
         switchingSpec = null
+        switchingFromDecoder = null
         if (inForeground) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             inForeground = false
@@ -339,7 +343,8 @@ class FloatingProjectionService : Service() {
             stopSelf()
             return
         }
-        if (newSource != source) {
+        val sourceChanged = newSource != source
+        if (sourceChanged) {
             Log.i(TAG, "画面来源：$source -> $newSource，视频 ${ui.videoWidth}x${ui.videoHeight}，首帧=${ui.firstFrame}")
             source = newSource
             appliedReset = null
@@ -350,6 +355,7 @@ class FloatingProjectionService : Service() {
             Log.i(TAG, "画布切换期间来源变成 $newSource，取消按框重排")
             canvasSwitching = false
             switchingSpec = null
+            switchingFromDecoder = null
             cancelCanvasTimeout()
             FloatingCanvas.current = null
             waitingText?.text = getString(R.string.floating_waiting)
@@ -359,11 +365,19 @@ class FloatingProjectionService : Service() {
         }
         updateVideoSize(ui.videoWidth, ui.videoHeight)
         syncProjectionToCanvas(ui)
-        if (canvasSwitching && newSource == Source.WIRELESS && ui.videoWidth > 0 && ui.videoHeight > 0) {
+        if (sourceChanged) {
+            // 来源切到/切离无线时同步一次画布：切离无线清掉临时画布，切到无线按框重排。
+            syncCanvasSpec()
+        }
+        val newWirelessVideo = canvasSwitching && newSource == Source.WIRELESS &&
+            ui.videoWidth > 0 && ui.videoHeight > 0 &&
+            wirelessDecoder != null && wirelessDecoder !== switchingFromDecoder
+        if (newWirelessVideo) {
             if (canvasMatchesBox(ui.videoWidth, ui.videoHeight)) {
                 Log.i(TAG, "悬浮画布重连完成：视频 ${ui.videoWidth}x${ui.videoHeight}，框比例已匹配")
                 canvasSwitching = false
                 switchingSpec = null
+                switchingFromDecoder = null
                 cancelCanvasTimeout()
                 waitingText?.text = getString(R.string.floating_waiting)
             } else if (switchingSpec != FloatingCanvas.current && FloatingCanvas.current != null) {
@@ -374,6 +388,16 @@ class FloatingProjectionService : Service() {
                 if (wireless2 != null && rect != null && wireless2.state.value.phase == WirelessPhase.PROJECTING) {
                     startCanvasSwitch(wireless2, rect)
                 }
+            } else {
+                // 新会话已经按请求的画布跑起来了，比例仍对不上（编码器改不了/取整偏差）：等比显示兜底，
+                // 别让悬浮窗一直等到超时再把整条无线连接停掉。
+                Log.w(TAG, "悬浮画布重连后比例仍未匹配：视频 ${ui.videoWidth}x${ui.videoHeight}，放弃按框重排，等比显示")
+                canvasSwitching = false
+                switchingSpec = null
+                switchingFromDecoder = null
+                cancelCanvasTimeout()
+                waitingText?.text = getString(R.string.floating_waiting)
+                projectionView?.stretchDockCrop = false
             }
         }
         val showWaiting = !ui.firstFrame || canvasSwitching
@@ -453,6 +477,7 @@ class FloatingProjectionService : Service() {
     private fun startCanvasSwitch(wireless: WirelessController, rect: Rect) {
         canvasSwitching = true
         switchingSpec = FloatingCanvas.current
+        switchingFromDecoder = wireless.decoder.value ?: wirelessDecoder
         cancelCanvasTimeout()
         waitingText?.visibility = View.VISIBLE
         waitingText?.text = getString(R.string.floating_reconnecting)
@@ -460,7 +485,19 @@ class FloatingProjectionService : Service() {
         val timeout = Runnable { onCanvasSwitchTimeout() }
         canvasSwitchTimeout = timeout
         mainHandler.postDelayed(timeout, CANVAS_SWITCH_TIMEOUT_MS)
-        wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}")
+        wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}") {
+            // 无线侧没有受理（连接已结束/在收尾）：别空等到 30 秒超时，立刻取消等待并重新判断当前画面。
+            if (!canvasSwitching || canvasSwitchTimeout !== timeout) return@restartForCanvas
+            Log.w(TAG, "按悬浮框比例重连没有开始（无线连接已结束或在收尾），取消等待")
+            canvasSwitching = false
+            switchingSpec = null
+            switchingFromDecoder = null
+            mainHandler.removeCallbacks(timeout)
+            canvasSwitchTimeout = null
+            FloatingCanvas.current = null
+            waitingText?.text = getString(R.string.floating_waiting)
+            refresh()
+        }
     }
 
     private fun cancelCanvasTimeout() {
@@ -472,6 +509,7 @@ class FloatingProjectionService : Service() {
         if (!canvasSwitching) return
         canvasSwitching = false
         switchingSpec = null
+        switchingFromDecoder = null
         canvasSwitchTimeout = null
         Log.w(TAG, "按悬浮框比例重连超时，收起悬浮窗")
         Toast.makeText(this, R.string.floating_reconnect_failed, Toast.LENGTH_LONG).show()

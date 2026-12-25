@@ -22,6 +22,7 @@ import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.CarHome
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.DisplayPlan
+import io.github.gcbond.openhc.floating.FloatingCanvas
 import io.github.gcbond.openhc.connection.VideoClarity
 import io.github.gcbond.openhc.connection.withClarity
 import io.github.gcbond.openhc.core.common.identity.HostIdentity
@@ -336,10 +337,27 @@ class WirelessController(
      * 悬浮窗要求按固定框比例重排手机画面（见 [io.github.gcbond.openhc.floating.FloatingCanvas]）：
      * 结束当前会话，按新画布重新开始一次无线连接。和车机主动回连不同，这里不拉界面到前台：
      * 依赖手机蓝牙仍连着（车机会主动拨）或 BLE 广播等手机自己回连；车机热点保持不停。
+     *
+     * 没有可重开的会话（连接已经结束、或正在按别的结束原因收尾）时不默默返回，在主线程回调 [onRejected]，
+     * 让悬浮窗取消“重连中”等待，别一直卡到超时把无线停掉。
      */
-    fun restartForCanvas(why: String) = post {
-        val current = attempt ?: return@post
-        if (current.tearingDown) return@post
+    fun restartForCanvas(why: String, onRejected: () -> Unit = {}) = post {
+        val current = attempt
+        if (current == null) {
+            Log.w(TAG, "画布变更但没有正在进行的无线连接，不重开：$why")
+            mainHandler.post { onRejected() }
+            return@post
+        }
+        if (current.tearingDown) {
+            if (current.stopReason == StopReason.RESTART && pendingCanvasRestart) {
+                // 已经在按新画布收尾：afterAttempt 会重新读最新的 FloatingCanvas.current，沿用这次请求即可。
+                Log.i(TAG, "画布变更：第 ${current.id} 次连接已按新画布收尾中，沿用最新画布：$why")
+                return@post
+            }
+            Log.w(TAG, "画布变更但第 ${current.id} 次连接正在收尾（${current.stopReason}），不重开：$why")
+            mainHandler.post { onRejected() }
+            return@post
+        }
         Log.i(TAG, "画布变更，重新开始第 ${current.id} 次无线连接：$why")
         pendingCanvasRestart = true
         current.stopReason = StopReason.RESTART
@@ -559,12 +577,17 @@ class WirelessController(
             return blocked(kind, WirelessNotice.StartFailed("没有配对过的手机"), AutoHold.NO_PAIRED_PHONE)
         }
         val fullScreen = settings.fullScreen
+        // 只有无线悬浮投屏按固定框比例重排时才有临时画布；有线连接不读它，不受影响。
+        val floatingCanvas = FloatingCanvas.current
         val display = try {
             DisplayPlan.resolve(
                 io.github.gcbond.openhc.connection.DisplayArea.screenFor(app, fullScreen),
                 io.github.gcbond.openhc.connection.ResolutionChoice.Auto,
                 settings.fps,
                 settings.uiScalePercent,
+                canvasOverride = floatingCanvas?.let {
+                    io.github.gcbond.openhc.connection.ResolutionChoice.Fixed(it.width, it.height)
+                },
             )
         } catch (e: IllegalArgumentException) {
             return blocked(kind, WirelessNotice.StartFailed("屏幕参数不对：${e.message}"), AutoHold.START_FAILED)
