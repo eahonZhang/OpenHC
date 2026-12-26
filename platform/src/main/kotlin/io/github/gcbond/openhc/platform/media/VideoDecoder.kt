@@ -322,8 +322,12 @@ class VideoDecoder @JvmOverloads constructor(
      * 提前建解码器只能省下一次一百毫秒左右的启动时间。任意线程。
      */
     fun prepare(width: Int, height: Int, fps: Int) {
-        lock.withLock { if (fps > 0) hintFps = fps }
-        if (width > 0 && height > 0) handler.post { DecoderCatalog.candidates(width, height) }
+        lock.withLock {
+            if (closed) return
+            if (fps > 0) hintFps = fps
+            // 投递和解码线程的关闭在同一把锁里判断：close 之后不许再往已经退出的线程 post。
+            if (width > 0 && height > 0) handler.post { DecoderCatalog.candidates(width, height) }
+        }
     }
 
     /**
@@ -333,10 +337,14 @@ class VideoDecoder @JvmOverloads constructor(
      */
     fun setDisplayTiming(timing: DisplayTiming?) {
         if (timing == displayTiming) return
-        displayTiming = timing
-        handler.post {
-            vsyncGrid.setNominalPeriod(timing?.refreshPeriodNs ?: 0)
-            Log.i(TAG, "屏幕刷新时序：${timing ?: "不知道"}")
+        lock.withLock {
+            // 解码器已经关闭（线程已退出）：旧视图的 Surface 回调还可能拿旧解码器调用，直接忽略。
+            if (closed) return
+            displayTiming = timing
+            handler.post {
+                vsyncGrid.setNominalPeriod(timing?.refreshPeriodNs ?: 0)
+                Log.i(TAG, "屏幕刷新时序：${timing ?: "不知道"}")
+            }
         }
     }
 

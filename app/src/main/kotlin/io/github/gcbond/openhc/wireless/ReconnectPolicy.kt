@@ -140,6 +140,9 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
     private val lastDialAt = HashMap<String, Long>()
     private val dialedThisConnection = HashSet<String>()
 
+    /** 投屏过、不是用户停的结束：下一次「回到界面」拨号不受冷却限制（只放行一次，防对端断流后白等 60 秒）。 */
+    private val rearmUi = HashSet<String>()
+
     fun onBluetoothConnected(address: String, knownPhones: Set<String>, nowMillis: Long): Decision {
         val key = key(address)
         if (knownPhones.none { key(it) == key }) return Decision.Skip("不是用无线连成功过的手机")
@@ -156,7 +159,14 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         val key = lastPhone?.let(::key) ?: return Decision.Skip("还没有用无线连成功过的手机")
         if (knownPhones.none { key(it) == key }) return Decision.Skip("最近那台手机不在记录里")
         if (key in dialedThisConnection) return Decision.Skip("这次蓝牙连接里已经拨过，手机蓝牙重新连上车机时再拨")
-        coolingDown(key, nowMillis)?.let { return Decision.Skip(it) }
+        val cooling = coolingDown(key, nowMillis)
+        if (cooling != null) {
+            if (key in rearmUi) {
+                rearmUi.remove(key)
+            } else {
+                return Decision.Skip(cooling)
+            }
+        }
         return Decision.Dial(key)
     }
 
@@ -165,17 +175,24 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         val key = key(address)
         lastDialAt[key] = nowMillis
         dialedThisConnection += key
+        rearmUi -= key
     }
 
     /**
-     * 一次连接结束（不论扫码还是车机拨的）：用户停的，这次蓝牙连接里回到界面不再拨；投屏过、不是用户停的，重新计次（回到界面会再拨）；
-     * 拨号没成不改。
+     * 一次连接结束（不论扫码还是车机拨的）：用户停的，这次蓝牙连接里回到界面不再拨；投屏过、不是用户停的，重新计次（回到界面会再拨，
+     * 并且回到界面那一次不受冷却限制——冷却是防本机拨号引出的重复蓝牙事件，不该把对端断流后的回连挡 60 秒）；拨号没成不改。
      */
     fun onSessionEnded(address: String, projected: Boolean, stoppedByUser: Boolean) {
         val key = key(address)
         when {
-            stoppedByUser -> dialedThisConnection += key
-            projected -> dialedThisConnection.remove(key)
+            stoppedByUser -> {
+                dialedThisConnection += key
+                rearmUi -= key
+            }
+            projected -> {
+                dialedThisConnection.remove(key)
+                rearmUi += key
+            }
         }
     }
 
