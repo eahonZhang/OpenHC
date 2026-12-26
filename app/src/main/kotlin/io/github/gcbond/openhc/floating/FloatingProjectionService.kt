@@ -493,8 +493,9 @@ class FloatingProjectionService : Service() {
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
                 waitingText?.text = getString(R.string.floating_waiting)
-                syncProjectionToCanvas(currentVideo)
             }
+            // 基准可能刚按新框或当前 Dock 重选过：复用旧视频也要立即按新基准刷新裁剪/拉伸，不能等下一次状态变化。
+            syncProjectionToCanvas(currentVideo)
             return
         }
         Log.i(

@@ -226,7 +226,7 @@ private fun StreamRow(
                     note = null
                     AudioPreview.play(usage, selected, lowLatency) { result ->
                         Log.i(
-                            PREVIEW_TAG,
+                            AUDIO_TAG,
                             "试听${usage.label}：声道 ${AudioStreamChoice.label(result.stream)}，" +
                                 result.route.ifEmpty { "按用途建" } + (result.error?.let { "；放不出来：$it" } ?: ""),
                         )
@@ -291,10 +291,7 @@ private fun StreamChips(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
-/** 试听结果写进声音那一路的日志（和播放同一个标签）。 */
-private const val PREVIEW_TAG = "OpenHC-Audio"
-
-/** 声音设置项操作的日志标签（和声音播放同一路）。 */
+/** 声音设置项操作与试听的日志标签（和声音播放同一路）。 */
 private const val AUDIO_TAG = "OpenHC-Audio"
 
 /** 每个声道格子的宽度：「自动」两个字也放得下。 */
