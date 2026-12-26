@@ -100,6 +100,17 @@ class VideoViewportTest {
     }
 
     @Test
+    fun stretchFullFrameFillsViewWithoutCrop() {
+        // 悬浮窗基准画布按收起 Dock 算（画布比框宽）时临时展开 Dock：整幅拉伸铺满框，不裁切。
+        val vp = VideoViewport(1592, 1080, 1766, 1080, stretch = true)
+        assertEquals(listOf(0, 0, 1592, 1080), listOf(vp.left, vp.top, vp.width, vp.height))
+        assertEquals(0, vp.videoX(0f))
+        assertEquals(1765, vp.videoX(1591.99f))
+        assertEquals(0, vp.videoY(0f))
+        assertEquals(1079, vp.videoY(1079.99f))
+    }
+
+    @Test
     fun equalityDependsOnInputsOnly() {
         assertEquals(VideoViewport(800, 480, 1280, 720), VideoViewport(800, 480, 1280, 720))
         assertFailsWith<IllegalArgumentException> { VideoViewport(0, 480, 1280, 720) }

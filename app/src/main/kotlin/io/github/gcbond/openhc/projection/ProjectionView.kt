@@ -115,6 +115,21 @@ class ProjectionView @JvmOverloads constructor(
             requestLayout()
         }
 
+    /**
+     * 不隐藏 Dock 时，是否把整幅画面拉伸铺满视图。悬浮窗的基准画布按「收起 Dock」算时（画布含左侧 Dock，
+     * 比固定框宽），临时展开 Dock 用整幅拉伸铺满框；全屏页默认 false，保持等比显示。
+     */
+    var stretchFullFrame: Boolean = false
+        set(value) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                post { stretchFullFrame = value }
+                return
+            }
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
     init {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
@@ -167,7 +182,7 @@ class ProjectionView @JvmOverloads constructor(
                 TAG,
                 "setVideoSize ${width}x${height}：尺寸变化=$changed，Dock 裁剪 $oldCrop -> $dockCropFraction" +
                     "（约 ${(oldCrop * width).toInt()}px -> ${(dockCropFraction * width).toInt()}px），" +
-                    "requestLayout=$changed（hideDock=$hideDock，stretch=$stretchDockCrop）",
+                    "requestLayout=$changed（hideDock=$hideDock，stretch=$stretchDockCrop，stretchFull=$stretchFullFrame）",
             )
         }
         if (cropChanged && !changed) {
@@ -233,7 +248,7 @@ class ProjectionView @JvmOverloads constructor(
         // 触摸按可见部分（viewport）换算。
         val viewport = viewportFor(right - left, bottom - top)
         val layoutLog = "onLayout ${right - left}x${bottom - top}：视频 ${videoWidth}x${videoHeight}，" +
-            "hideDock=$hideDock，crop=$dockCropFraction，stretch=$stretchDockCrop，viewport=" +
+            "hideDock=$hideDock，crop=$dockCropFraction，stretch=$stretchDockCrop，stretchFull=$stretchFullFrame，viewport=" +
             (viewport?.let { "${it.width}x${it.height}@${it.left},${it.top}（sourceLeft=${it.sourceLeft}）" } ?: "无")
         if (layoutLog != lastLayoutLog) {
             lastLayoutLog = layoutLog
@@ -297,7 +312,8 @@ class ProjectionView @JvmOverloads constructor(
             if (hideDock) {
                 VideoViewport(width, height, videoWidth, videoHeight, cropLeftFraction = dockCropFraction, stretch = stretchDockCrop)
             } else {
-                VideoViewport(width, height, videoWidth, videoHeight)
+                // 默认 false 保持原等比显示；悬浮窗基准按收起 Dock 算时，临时展开 Dock 需要整幅拉伸铺满框。
+                VideoViewport(width, height, videoWidth, videoHeight, stretch = stretchFullFrame)
             }
         } else {
             null

@@ -13,14 +13,15 @@ import kotlin.math.roundToInt
  * 迪粉桌面按屏幕宽度/高度减去布局边距算出悬浮框（不同样式和车机屏尺寸比例不同，通常是横向长方形；
  * 具体像素矩形由 `com.autonavi.plus.showmap` 广播给出，见 [FloatingBounds]），HiCar 流却是连接时按
  * 车机屏幕比例声明的；固定比例的视频流塞进不同比例的框，只能黑边、裁剪或拉伸。
- * 要铺满又不裁剪不变形，就得让手机按框的比例重新排版：
- * 悬浮窗出现时把这里的 [current] 设成目标画布，[io.github.gcbond.openhc.connection.DisplayPlan] 连接时改用这个
- * 尺寸，再让无线控制器断开重连一次；悬浮窗收起时清掉，下次连接恢复车机屏幕的原始画布。
+ * 要铺满，就得让手机按框的比例重新排版：
+ * 悬浮窗出现时按**进入时的 Dock 状态**把这里的 [current] 设成基准画布，[io.github.gcbond.openhc.connection.DisplayPlan]
+ * 连接时改用这个尺寸，再让无线控制器断开重连一次；悬浮窗打开期间切换 Dock 不再改基准、不重连，只在车机本地
+ * 裁剪/拉伸（见 [FloatingCanvasBase]、[FloatingDockDisplay]）。悬浮窗收起时清掉临时画布，下次连接恢复车机屏幕的原始画布。
  *
  * Dock 收起时画布按**裁掉左侧 HiCar Dock 之后的可见区域**匹配悬浮框：Dock 栏是固定 dp 宽度，
  * 对应的视频像素宽度只跟声明 DPI 走（见 [DockCrop]），不能写死成画布宽度的百分比——画布重连变窄后
  * 同样的百分比会少裁一截，露出 Dock 右边框。所以这里按像素加上 Dock 宽度来算画布。
- * 悬浮窗固定隐藏 Dock，所以收起时按带 Dock 的画布算，展开时按完整画布算。
+ * 基准按进入悬浮窗时的 Dock 状态选：收起时按带 Dock 的画布算，展开时按完整画布算；窗内切换只改本地显示。
  */
 object FloatingCanvas {
 
@@ -128,6 +129,39 @@ object FloatingCanvas {
         val rounded = value.roundToInt()
         return (rounded - (rounded and 1)).coerceAtLeast(2)
     }
+}
+
+/**
+ * 悬浮窗画布基准（纯逻辑，JVM 单元测试覆盖）。
+ *
+ * 基准只在进入悬浮窗、固定框尺寸或屏幕/界面大小变化时按当时的 Dock 状态确定一次；
+ * 窗内切换 Dock 不改变几何键，继续沿用原来的基准画布，因此不会触发重连。
+ */
+internal object FloatingCanvasBase {
+    data class Base(val geometryKey: String, val dockHidden: Boolean)
+
+    fun geometryKey(rectWidth: Int, rectHeight: Int, screen: ScreenSpec, uiScalePercent: Int): String =
+        "${rectWidth}x$rectHeight@${screen.width}x${screen.height}/${screen.densityDpi}%$uiScalePercent"
+
+    fun resolve(previous: Base?, geometryKey: String, dockHidden: Boolean): Base =
+        if (previous != null && previous.geometryKey == geometryKey) previous
+        else Base(geometryKey, dockHidden)
+}
+
+/**
+ * 悬浮窗里按「基准画布 + 当前 Dock 开关」决定显示方式（纯逻辑，JVM 单元测试覆盖）。
+ *
+ * 基准画布和固定框比例匹配时，两种 Dock 状态都用拉伸铺满框：
+ * - 收起：裁掉左侧 Dock 再拉伸（基准按展开算时横向拉伸约 10%）；
+ * - 展开：整幅拉伸（基准按收起算时横向压缩相同比例）。
+ * 画布没匹配（重连失败/等比兜底）时不拉伸，保持比例留黑边。
+ */
+internal object FloatingDockDisplay {
+    data class Display(val hideDock: Boolean, val stretchDockCrop: Boolean, val stretchFullFrame: Boolean)
+
+    fun decide(dockHidden: Boolean, canvasMatched: Boolean): Display =
+        if (canvasMatched) Display(dockHidden, true, true)
+        else Display(dockHidden, false, false)
 }
 
 /**
