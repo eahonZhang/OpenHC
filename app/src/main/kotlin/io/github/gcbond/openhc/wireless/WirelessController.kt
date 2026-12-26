@@ -23,6 +23,7 @@ import io.github.gcbond.openhc.connection.BluetoothSource
 import io.github.gcbond.openhc.connection.CarHome
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.DisplayPlan
+import io.github.gcbond.openhc.floating.CanvasRestart
 import io.github.gcbond.openhc.floating.FloatingCanvas
 import io.github.gcbond.openhc.connection.VideoClarity
 import io.github.gcbond.openhc.connection.withClarity
@@ -317,7 +318,7 @@ class WirelessController(context: Context) {
 
     /**
      * 取消还没开始的重连（悬浮窗收起 / closemap）：临时画布已经清掉，不能再按旧请求把连接重开一次。
-     * 已经在收尾的连接改动不了，[afterAttempt] 也会再检查一次临时画布是否还在。
+     * 已经在收尾的连接改动不了，靠这里清掉 [pendingCanvasRestart] 让 [afterAttempt] 不再重开。
      */
     fun cancelCanvasRestart(why: String) = post {
         if (!pendingCanvasRestart) return@post
@@ -1419,14 +1420,17 @@ class WirelessController(context: Context) {
         // 热点跟着连接走：连接结束就关、复查车机 WiFi（见 [syncHotspotStandby]）。不再自动回到等待。
         lastEndByUser = current.stopReason == StopReason.USER
         current.phoneAddress?.let { triggers.onSessionEnded(it, current.projected, stoppedByUser = lastEndByUser) }
-        if (current.stopReason == StopReason.RESTART && pendingCanvasRestart) {
-            pendingCanvasRestart = false
-            val canvas = FloatingCanvas.current
-            if (canvas == null) {
-                // 收尾期间悬浮窗已经收起（closemap）：临时画布清掉了，不再自动重开一次默认画布连接。
-                Log.i(TAG, "画布重连：临时画布已清除（悬浮窗已收起），不再自动重连")
-            } else {
-                Log.i(TAG, "按新画布重连：重新开始无线连接（画布=$canvas）")
+        when (val restart = CanvasRestart.afterAttempt(
+            stopReasonIsRestart = current.stopReason == StopReason.RESTART,
+            pending = pendingCanvasRestart,
+            current = FloatingCanvas.current,
+        )) {
+            CanvasRestart.Decision.None -> Unit
+            is CanvasRestart.Decision.Restart -> {
+                pendingCanvasRestart = false
+                // 默认全屏画布（current == null）也是正常目标：回到全屏页恢复画布时就是要按它重连；
+                // 悬浮窗收起已由 cancelCanvasRestart 清掉 pending，不会走到这里。
+                Log.i(TAG, "按新画布重连：重新开始无线连接（画布=${CanvasRestart.describe(restart.canvas)}）")
                 begin(Kind.MANUAL, dial = manualDialTarget())
                 if (attempt == null) releaseForeground()
                 return

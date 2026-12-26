@@ -15,7 +15,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,15 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.ConnectionUiState
-import io.github.gcbond.openhc.floating.FloatingProjectionService
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.ProjectionSurface
@@ -56,24 +51,8 @@ internal fun ProjectionScreen(
 ) {
     val context = LocalContext.current
     val settings = remember(context) { AppSettings(context) }
-    // 真正回到应用内全屏投屏页（且界面在前台）时才把正在显示的流恢复成默认全屏画布；
-    // 外部 closemap 收起悬浮窗时不再立刻断开重连，避免只是切走桌面也把手机当前应用打断。
-    // 进页面时可能还在连接中（phase 未到 PROJECTING），所以视频尺寸/阶段变化后也要再判断一次。
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, state.phase, state.videoWidth, state.videoHeight) {
-        val lifecycle = lifecycleOwner.lifecycle
-        fun ensure() {
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                FloatingProjectionService.ensureFullScreenCanvas(context)
-            }
-        }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) ensure()
-        }
-        lifecycle.addObserver(observer)
-        ensure()
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    // 恢复默认全屏画布的判断统一在 AppRoot 里按「全屏投屏页 + 界面在前台 + 悬浮窗已收起」触发，
+    // 这里不重复做：本页可能只是搭在后台桌面后面（STARTED 未 RESUMED），不能看到重建就打断连接。
     var dockHidden by remember { mutableStateOf(settings.hideDock) }
     fun setDockHidden(hidden: Boolean) {
         dockHidden = hidden

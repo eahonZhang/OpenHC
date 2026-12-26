@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +20,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import io.github.gcbond.openhc.connection.CarHome
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.floating.FloatingProjectionService
@@ -197,6 +201,32 @@ private fun AppRoot(
     // 已经自动切到投屏页的那次连接：用户按返回回到首页后，同一次连接不再强拉回去。
     var autoShownWireless by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    // 恢复默认全屏画布只在「显示应用内全屏投屏页 + 界面真的在前台 + 悬浮窗已收起 + 正在投屏」时触发：
+    // 悬浮窗收起（running 从 true → false）、回到前台、换到投屏页、视频尺寸/连接阶段变化都会重新判断。
+    // 不依赖投屏页是否刚好重建，也不在停在桌面（Activity 只 STARTED 未 RESUMED）时提前重连打断手机画面。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState = remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState) }
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, _ -> lifecycleState.value = lifecycle.currentState }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(
+        screen,
+        floatingActive,
+        lifecycleState.value,
+        wState.phase,
+        wState.projection.videoWidth,
+        wState.projection.videoHeight,
+    ) {
+        if (screen == Screen.PROJECTION && !floatingActive &&
+            lifecycleState.value.isAtLeast(Lifecycle.State.RESUMED) &&
+            wState.phase == WirelessPhase.PROJECTING
+        ) {
+            FloatingProjectionService.ensureFullScreenCanvas(context)
+        }
+    }
     // 进设置页时「下次连接才生效」各项的值；回首页时对比，正在进行的连接用不上的改动弹框提醒。
     var settingsOnEntry by remember { mutableStateOf<Map<PendingSetting, String>?>(null) }
     var reconnectReminder by remember { mutableStateOf<List<PendingSetting>>(emptyList()) }

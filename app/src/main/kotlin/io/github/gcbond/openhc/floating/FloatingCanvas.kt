@@ -163,3 +163,27 @@ internal object FullCanvasRestore {
         return if (restoredFor == "${videoWidth}x$videoHeight") Decision.AlreadyRestored else Decision.Restart
     }
 }
+
+/**
+ * 画布变更收尾后要不要按当前画布重开一次无线连接（纯逻辑，JVM 单元测试覆盖）。
+ *
+ * [FloatingCanvas.current] 为 null 是**默认全屏画布**（回到全屏投屏页恢复画布时的正常目标），
+ * 不是“已取消”；悬浮窗收起等取消由 [io.github.gcbond.openhc.wireless.WirelessController.cancelCanvasRestart]
+ * 清掉 pending 来明确表示。所以这里只看 stopReason 和 pending，不看画布是不是 null。
+ */
+internal object CanvasRestart {
+    sealed interface Decision {
+        /** 不重开（不是按画布重连结束，或者已经被明确取消）。 */
+        data object None : Decision
+
+        /** 按 [canvas] 重开一次无线连接；null 表示默认全屏画布。 */
+        data class Restart(val canvas: FloatingCanvas.Spec?) : Decision
+    }
+
+    fun afterAttempt(stopReasonIsRestart: Boolean, pending: Boolean, current: FloatingCanvas.Spec?): Decision =
+        if (stopReasonIsRestart && pending) Decision.Restart(current) else Decision.None
+
+    fun describe(canvas: FloatingCanvas.Spec?): String =
+        canvas?.let { "Spec(width=${it.width}, height=${it.height}, cropLeftFraction=${it.cropLeftFraction})" }
+            ?: "默认全屏画布（null）"
+}
