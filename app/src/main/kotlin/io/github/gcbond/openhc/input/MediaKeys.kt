@@ -12,7 +12,7 @@ import io.github.gcbond.openhc.platform.media.MediaKeyForwarder
 import io.github.gcbond.openhc.platform.media.MediaKeySession
 
 /**
- * 车机的方向盘、媒体键转给手机（全进程唯一；有线和无线同时只有一个连接）。日志标签 `OpenHC-Keys`。
+ * 车机的方向盘、媒体键转给手机（全进程唯一）。日志标签 `OpenHC-Keys`。
  *
  * 两个入口共用一个 [MediaKeyForwarder]（配对按下抬起、去掉重复）：
  * - **前台窗口**：主界面先把按键交给 [onWindowKey]，是媒体键、又有能发键的连接就吃掉并转给手机；

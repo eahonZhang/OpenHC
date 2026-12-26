@@ -156,7 +156,7 @@ object RfcommListeners {
         return "蓝牙服务在、$userText，剩下唯一可能是这台车机的蓝牙协议栈拒绝了监听请求" +
             "（`createSocketChannelNative` 返回负值，安卓 4.4 只报 Error: -1）$tail$detail。" +
             "带服务记录和不带服务记录两种开法都不通，说明整个 RFCOMM 服务端都开不了，不是服务记录（SDP）登记的问题。" +
-            "这台车机的无线投屏走不通，请改用数据线连接。"
+            "这台车机的无线投屏走不通。"
     }
 
     /**

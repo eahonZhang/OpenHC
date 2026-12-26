@@ -71,7 +71,7 @@ internal object QrPinLayout {
     }
 
     /**
-     * 只有连接码、没有二维码时（有线配对、无线手机已连上蓝牙还没认证完）：方框按宽度取，不超过 [maxBox]。
+     * 只有连接码、没有二维码时（无线手机已连上蓝牙还没认证完）：方框按宽度取，不超过 [maxBox]。
      * 返回 (方框边长, 左右间距)。
      */
     fun pinRow(width: Float, digits: Int, maxBox: Float): Pair<Float, Float> {

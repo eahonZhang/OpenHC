@@ -5,7 +5,7 @@ import androidx.core.content.edit
 import io.github.gcbond.openhc.connection.VideoClarity
 
 /**
- * 清晰度设置（单独一个 SharedPreferences 文件）。改动在下一次连接时生效，有线、无线都用。任意线程可读写。
+ * 清晰度设置（单独一个 SharedPreferences 文件）。改动在下一次连接时生效。任意线程可读写。
  */
 class ClarityPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)

@@ -15,7 +15,7 @@ import io.github.gcbond.openhc.platform.log.Log
  * 交给 [WirelessController.onPhoneBluetooth]。清单里静态登记，本应用没在运行时系统也会把它拉起来
  * （车机系统要允许本应用在后台被拉起）。
  *
- * 清单里默认不启用，只在开关开着、且没开「只用数据线连接」时启用（[sync]），免得每连一个蓝牙设备都拉起本应用。
+ * 清单里默认不启用，只在开关开着时启用（[sync]），免得每连一个蓝牙设备都拉起本应用。
  * 只认蓝牙设备类是「手机」的（[BluetoothTrigger.isPhone]），耳机、音箱、手表不算。
  */
 class BluetoothConnectionReceiver : BroadcastReceiver() {
@@ -70,6 +70,6 @@ object BluetoothTrigger {
     /** 连上的是不是手机；读不到设备类时不算。 */
     fun isPhone(majorDeviceClass: Int?): Boolean = majorDeviceClass == MAJOR_PHONE
 
-    /** 要不要听手机蓝牙连上：开关开着、没开「只用数据线连接」。 */
-    fun listens(connectOnBluetooth: Boolean, wiredOnly: Boolean): Boolean = connectOnBluetooth && !wiredOnly
+    /** 要不要听手机蓝牙连上：开关开着。 */
+    fun listens(connectOnBluetooth: Boolean): Boolean = connectOnBluetooth
 }

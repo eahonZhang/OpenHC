@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** 「蓝牙连上自动连接」：只认手机，只用数据线连接开着时不听。 */
+/** 「蓝牙连上自动连接」：只认手机，开关关着时不听。 */
 class BluetoothTriggerTest {
 
     @Test
@@ -16,9 +16,8 @@ class BluetoothTriggerTest {
     }
 
     @Test
-    fun listensOnlyWhenOnAndNotWiredOnly() {
-        assertTrue(BluetoothTrigger.listens(connectOnBluetooth = true, wiredOnly = false))
-        assertFalse(BluetoothTrigger.listens(connectOnBluetooth = false, wiredOnly = false))
-        assertFalse(BluetoothTrigger.listens(connectOnBluetooth = true, wiredOnly = true))
+    fun listensOnlyWhenAutoConnectIsOn() {
+        assertTrue(BluetoothTrigger.listens(connectOnBluetooth = true))
+        assertFalse(BluetoothTrigger.listens(connectOnBluetooth = false))
     }
 }

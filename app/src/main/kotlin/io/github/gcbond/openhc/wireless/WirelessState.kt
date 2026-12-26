@@ -128,16 +128,6 @@ sealed class WirelessNotice {
         val approximateOnly: Boolean = false,
     ) : WirelessNotice()
 
-    /** 有线连接正在进行（两种连接同时只能有一种）。 */
-    object WiredActive : WirelessNotice() {
-        override fun toString() = "WiredActive"
-    }
-
-    /** 设置里开着「只用数据线连接」：无线关着。 */
-    object WiredOnly : WirelessNotice() {
-        override fun toString() = "WiredOnly"
-    }
-
     data class TrustStoreCorrupt(val reason: String) : WirelessNotice()
 
     data class TrustStoreUnavailable(val reason: String) : WirelessNotice()
@@ -206,7 +196,7 @@ data class WirelessUiState(
     /** 6 位连接码（和二维码里的是同一个）；认证成功或手机从 WiFi 连上后清掉。 */
     val pinCode: String? = null,
     /**
-     * 投屏段的状态，由有线的 [ConnectionReducer] 归并（WiFi 段与有线完全相同）：投屏页直接用它
+     * 投屏段的状态，由 [ConnectionReducer] 归并：投屏页直接用它
      * （画面尺寸、第一帧、解码器问题、回控是否就绪）。
      */
     val projection: ConnectionUiState = ConnectionUiState(),
@@ -239,7 +229,7 @@ data class WirelessUiState(
     val inputReady: Boolean get() = projection.inputReady
 
     /**
-     * 自动进入的等待、手机还没经蓝牙连上（含这时的收尾）：有线来了要让给有线，首页入口也不算「进行中」。
+     * 自动进入的等待、手机还没经蓝牙连上（含这时的收尾）：还没有手机接上来，首页入口不算「进行中」。
      */
     val waitingForReconnect: Boolean
         get() = active && autoReconnect && !phoneConnected
@@ -357,13 +347,13 @@ object WirelessReducer {
             is SessionEvent.DeviceSessionReady -> connecting(next, WirelessStep.WAITING_PROJECTION)
             is SessionEvent.ProjectionRequested -> connecting(next, WirelessStep.NEGOTIATING_PROJECTION)
             is SessionEvent.VideoNegotiated, is SessionEvent.VideoStarted -> next.copy(phase = WirelessPhase.PROJECTING, step = null)
-            // 回控就绪等只影响投屏段；诊断不改阶段；监听开好、显示连接码、有线的结束在无线里不会出现。
+            // 回控就绪等只影响投屏段；诊断不改阶段；监听开好、显示连接码在无线里不会出现。
             else -> next
         }
     }
 
     /**
-     * 投屏段只从 WiFi 段起归并：蓝牙段的认证事件在有线归并里会被当成「请在手机上输入连接码」，对扫码不适用。
+     * 投屏段只从 WiFi 段起归并：蓝牙段的认证事件不算投屏状态，对扫码不适用。
      */
     private fun feedsProjection(event: SessionEvent): Boolean = when (event) {
         is SessionEvent.AuthStarted, is SessionEvent.Authenticated, is SessionEvent.ShowPinCode,

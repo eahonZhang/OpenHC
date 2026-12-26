@@ -17,7 +17,6 @@ class BootStartPolicyTest {
             "",
             "android.intent.action.LOCKED_BOOT_COMPLETED",
             "android.intent.action.MY_PACKAGE_REPLACED",
-            "android.hardware.usb.action.USB_DEVICE_ATTACHED",
             BootStartPolicy.ACTION_BOOT_LAUNCH,
         )) {
             assertFalse(BootStartPolicy.isBootBroadcast(other), "$other")
@@ -32,26 +31,13 @@ class BootStartPolicyTest {
             "从最近任务重开时系统把开机那次的 Intent 再给一遍，不能再开始一次连接",
         )
         assertFalse(BootStartPolicy.isBootLaunch("android.intent.action.MAIN", fromHistory = false), "点图标打开")
-        assertFalse(BootStartPolicy.isBootLaunch("android.hardware.usb.action.USB_DEVICE_ATTACHED", fromHistory = false))
         assertFalse(BootStartPolicy.isBootLaunch(null, fromHistory = false))
     }
 
     @Test
-    fun bootWaitsForTheCableUnlessPluggingStartsWiredByItself() {
-        fun wait(plugged: Boolean, usbAuto: Boolean, wireless: Boolean) =
-            BootStartPolicy.waitForCable(phonePlugged = plugged, usbAutoConnect = usbAuto, wirelessWanted = wireless)
-        assertTrue(wait(plugged = true, usbAuto = true, wireless = true), "插着手机：等插线")
-        assertTrue(wait(plugged = false, usbAuto = true, wireless = false), "不做无线：等插线")
-        assertFalse(wait(plugged = false, usbAuto = true, wireless = true), "插线时系统会拉起本应用：不用等")
-        // 没开「插线时不再弹窗」就等插线；手机蓝牙连上时无线会请有线让出，所以和无线不冲突。
-        assertTrue(wait(plugged = false, usbAuto = false, wireless = true))
-    }
-
-    @Test
-    fun wirelessIsWantedOnlyWhenAutoConnectIsOnAndNotWiredOnly() {
-        assertTrue(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = true))
-        assertFalse(BootStartPolicy.wirelessWanted(wiredOnly = false, connectOnBluetooth = false))
-        assertFalse(BootStartPolicy.wirelessWanted(wiredOnly = true, connectOnBluetooth = true), "只用数据线连接")
+    fun wirelessIsWantedOnlyWhenAutoConnectIsOn() {
+        assertTrue(BootStartPolicy.wirelessWanted(connectOnBluetooth = true))
+        assertFalse(BootStartPolicy.wirelessWanted(connectOnBluetooth = false))
     }
 
     @Test

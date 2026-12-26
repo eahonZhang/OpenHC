@@ -1,14 +1,11 @@
 package io.github.gcbond.openhc.wireless
 
-import io.github.gcbond.openhc.core.session.WirelessEvent
 import io.github.gcbond.openhc.wireless.ReconnectTriggers.Decision
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertTrue
 
-/** 「蓝牙连上自动连接」能不能起作用、什么时候拨谁，以及无线挡不挡有线。 */
+/** 「蓝牙连上自动连接」能不能起作用、什么时候拨谁。 */
 class ReconnectPolicyTest {
 
     private val phone = "02:11:22:33:44:55"
@@ -17,8 +14,6 @@ class ReconnectPolicyTest {
 
     private fun hold(
         enabled: Boolean = true,
-        wiredOnly: Boolean = false,
-        wiredActive: Boolean = false,
         hotspotSupported: Boolean = true,
         identityLoaded: Boolean = true,
         bluetoothAddressKnown: Boolean = true,
@@ -29,8 +24,6 @@ class ReconnectPolicyTest {
     ) = ReconnectPolicy.hold(
         ReconnectPolicy.Conditions(
             enabled = enabled,
-            wiredOnly = wiredOnly,
-            wiredActive = wiredActive,
             hotspotSupported = hotspotSupported,
             identityLoaded = identityLoaded,
             bluetoothAddressKnown = bluetoothAddressKnown,
@@ -44,9 +37,7 @@ class ReconnectPolicyTest {
     @Test
     fun holdReasonsInPriorityOrder() {
         assertEquals(AutoHold.READY, hold())
-        assertEquals(AutoHold.WIRED_ONLY, hold(wiredOnly = true, enabled = false))
-        assertEquals(AutoHold.DISABLED, hold(enabled = false, wiredActive = true))
-        assertEquals(AutoHold.WIRED_ACTIVE, hold(wiredActive = true, knownPhones = 0))
+        assertEquals(AutoHold.DISABLED, hold(enabled = false, knownPhones = 0))
         assertEquals(AutoHold.HOTSPOT_UNSUPPORTED, hold(hotspotSupported = false, identityLoaded = false))
         assertEquals(AutoHold.IDENTITY_MISSING, hold(identityLoaded = false, bluetoothAddressKnown = false))
         assertEquals(AutoHold.BLUETOOTH_ADDRESS_MISSING, hold(bluetoothAddressKnown = false, bluetoothOn = false))
@@ -168,37 +159,5 @@ class ReconnectPolicyTest {
         t.commitDial(phone, 0)
         assertIs<Decision.Skip>(t.onBluetoothConnected(phone, known, 5_000))
         assertIs<Decision.Skip>(t.onUiShown(phone, known, 120_000))
-    }
-
-    @Test
-    fun wirelessBlocksWiredUnlessStillWaitingForThePhone() {
-        val qr = "x"
-        fun run(vararg signals: WirelessSignal) = signals.fold(WirelessUiState()) { s, sig -> WirelessReducer.reduce(s, sig) }
-
-        assertFalse(ReconnectPolicy.blocksWired(WirelessUiState()), "空闲不挡")
-        val waiting = run(WirelessSignal.AttemptStarted(1, autoReconnect = true), WirelessSignal.Wireless(WirelessEvent.PairingReady(qr, "135790")))
-        assertTrue(waiting.waitingForReconnect)
-        assertFalse(ReconnectPolicy.blocksWired(waiting))
-        val connected = WirelessReducer.reduce(waiting, WirelessSignal.Wireless(WirelessEvent.PhoneBluetoothConnected("02:00:00:00:00:01")))
-        assertTrue(ReconnectPolicy.blocksWired(connected))
-        // 车机主动回连（不是在等手机）：在拨就挡（点开始、开机等插线不能打断它）。
-        assertTrue(ReconnectPolicy.blocksWired(run(WirelessSignal.AttemptStarted(2))))
-        // 用户点开始的扫码连接照旧挡。
-        assertTrue(ReconnectPolicy.blocksWired(run(WirelessSignal.AttemptStarted(3), WirelessSignal.Wireless(WirelessEvent.PairingReady(qr, "135790")))))
-    }
-
-    @Test
-    fun aPluggedPhoneIsIgnoredOnlyOnceAPhoneIsOnWireless() {
-        val qr = "x"
-        fun run(vararg signals: WirelessSignal) = signals.fold(WirelessUiState()) { s, sig -> WirelessReducer.reduce(s, sig) }
-
-        assertFalse(ReconnectPolicy.phoneOnWireless(WirelessUiState()))
-        // 扫码等待、车机在拨：手机还没连上，插线优先。
-        val scanning = run(WirelessSignal.AttemptStarted(3), WirelessSignal.Wireless(WirelessEvent.PairingReady(qr, "135790")))
-        assertFalse(ReconnectPolicy.phoneOnWireless(scanning))
-        assertFalse(ReconnectPolicy.phoneOnWireless(run(WirelessSignal.AttemptStarted(2))))
-        // 手机经蓝牙连上以后：插线不管（多半是在充电）。
-        val scanned = WirelessReducer.reduce(scanning, WirelessSignal.Wireless(WirelessEvent.PhoneBluetoothConnected("02:00:00:00:00:02")))
-        assertTrue(ReconnectPolicy.phoneOnWireless(scanned))
     }
 }

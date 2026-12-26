@@ -29,18 +29,15 @@ import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 
 /**
- * 无线连接的两项设置在设置页里分在两组：「连接方式」里是只用数据线连接，「启动」里是自动连接手机。切换立即生效。
+ * 无线连接的设置在设置页里分在两组：「连接方式」里是无线方式，「启动」里是自动连接手机。切换立即生效。
  *
- * 这两行分在不同的组里、又互相影响（只用数据线连接开着时提示别的不起作用，自动连接手机开着时「启动」组要列出悬浮窗权限），
- * 所以状态放在这里，由设置页创建一份（[rememberWirelessSettingsState]）传给各行。BLE 广播的调试项随被动等待一起不再显示。
+ * 自动连接手机开着时「启动」组要列出悬浮窗权限，所以状态放在这里，由设置页创建一份（[rememberWirelessSettingsState]）传给各行。
  */
 @Stable
 internal class WirelessSettingsState(context: Context) {
     private val prefs = WirelessPreferences(context)
     private val controller = (context.applicationContext as? OpenHcApp)?.wireless
 
-    var wiredOnly by mutableStateOf(prefs.wiredOnly)
-        private set
     var autoConnectMode by mutableStateOf(prefs.autoConnectMode)
         private set
     /** 「自动」这张卡显示这次会走哪条路：车机能不能发 BLE 广播。 */
@@ -64,7 +61,6 @@ internal class WirelessSettingsState(context: Context) {
 
     /** 重新读一遍设置：运行模式切到「中转」会改「无线方式」，调用后界面立即刷新，不用退出重进。 */
     fun refresh() {
-        wiredOnly = prefs.wiredOnly
         autoConnectMode = prefs.autoConnectMode
         quickConnect = prefs.quickConnect
         wifiDirect = prefs.wifiDirect
@@ -72,12 +68,6 @@ internal class WirelessSettingsState(context: Context) {
         carHotspotName = prefs.carHotspotName
         carHotspotPassword = prefs.carHotspotPassword
         carHotspotFiveGhz = prefs.carHotspotFiveGhz
-    }
-
-    fun changeWiredOnly(value: Boolean) {
-        wiredOnly = value
-        prefs.wiredOnly = value
-        controller?.onWiredOnlyChanged()
     }
 
     /** 无线方式：0 车机开热点、1 直连、2 车机自带热点。下一次无线连接生效，正在进行的连接照旧。 */
@@ -120,19 +110,6 @@ internal class WirelessSettingsState(context: Context) {
 internal fun rememberWirelessSettingsState(): WirelessSettingsState {
     val context = LocalContext.current
     return remember(context) { WirelessSettingsState(context) }
-}
-
-/** 只用数据线连接（默认关）：开着时无线关掉，提示自动连接手机不起作用。 */
-@Composable
-internal fun WiredOnlySetting(state: WirelessSettingsState) {
-    SwitchRow(
-        title = stringResource(R.string.settings_wireless_wired_only),
-        summary = stringResource(R.string.settings_wireless_wired_only_summary),
-        checked = state.wiredOnly,
-        description = stringResource(R.string.settings_wireless_wired_only_hint),
-        note = if (state.wiredOnly) stringResource(R.string.settings_wireless_wired_only_note) else null,
-        onCheckedChange = state::changeWiredOnly,
-    )
 }
 
 /**

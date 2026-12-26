@@ -10,8 +10,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.R
-import io.github.gcbond.openhc.connection.ConnectionUiState
-import io.github.gcbond.openhc.connection.Notice
 
 /**
  * 首页顶上的兜底提示：安装包里的连接参数缺少或不能用时一张醒目的卡片，正常时不显示。
@@ -31,9 +29,3 @@ internal fun IdentityHomeNotice(identity: IdentityLoader.Result, modifier: Modif
         }
     }
 }
-
-/**
- * 身份参数的状态由 [IdentityHomeNotice] 按当前结果显示，状态卡里不再重复。
- */
-internal fun ConnectionUiState.withoutIdentityNotice(): ConnectionUiState =
-    if (notice == Notice.IdentityMissing || notice is Notice.IdentityInvalid) copy(notice = null) else this

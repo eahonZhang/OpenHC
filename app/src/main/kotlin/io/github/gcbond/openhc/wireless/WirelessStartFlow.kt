@@ -44,8 +44,8 @@ internal class WirelessStartFlow(
     /** 「开始无线连接」。 */
     fun start() {
         val sdk = Build.VERSION.SDK_INT
-        // 只用数据线连接开着、或系统太老开不了本地热点：不用申请任何权限，交给调度直接说明原因。
-        if (wirelessPrefs.wiredOnly || !WirelessNetworkPlan.hotspotSupported(sdk)) {
+        // 系统太老开不了本地热点：不用申请任何权限，交给调度直接说明原因。
+        if (!WirelessNetworkPlan.hotspotSupported(sdk)) {
             controller().start()
             return
         }
@@ -59,7 +59,7 @@ internal class WirelessStartFlow(
             return
         }
         val missing = WirelessPermissions.missing(sdk, ::granted)
-        // 通知权限只问一次（和有线共用这个记号），拒绝了也照常连接。
+        // 通知权限只问一次，拒绝了也照常连接。
         val askNotifications = sdk >= Build.VERSION_CODES.TIRAMISU && !settings.notificationPermissionAsked &&
             !granted(WirelessPermissions.POST_NOTIFICATIONS)
         // 广播权限被拒过也照样再问（系统拒绝两次后自己就不再弹框）：只有「BLE 广播」（或「自动」且车机支持广播）才用得上。

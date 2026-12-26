@@ -20,7 +20,7 @@ import io.github.gcbond.openhc.platform.log.Log
 
 /**
  * 无线投屏的前台服务：有连接期间（等扫码、连接、投屏）留在前台，切到后台也不断。连接本身由 [WirelessController] 调度，
- * 这里只负责前台状态和通知。写法与有线的前台服务相同，分开是为了两边各自演进、互不牵连。
+ * 这里只负责前台状态和通知。
  *
  * 类型是 connectedDevice。安卓 14 起这个类型要满足运行时前置条件之一：本应用有清单里的 CHANGE_NETWORK_STATE，
  * 无线开始前也已拿到蓝牙运行时权限（安卓 12 起）。
@@ -153,7 +153,7 @@ class WirelessService : Service() {
     private companion object {
         const val TAG = "OpenHC-Wireless"
 
-        /** 与有线共用一个通知渠道（同一类通知）。 */
+        /** 投屏连接的通知渠道。 */
         const val CHANNEL_ID = "connection"
         const val NOTIFICATION_ID = 2
     }

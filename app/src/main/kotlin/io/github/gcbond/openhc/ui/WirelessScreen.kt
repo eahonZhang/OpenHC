@@ -43,7 +43,7 @@ internal class WirelessActions(
     val onStart: () -> Unit,
     val onStop: () -> Unit,
     val onShowProjection: () -> Unit,
-    /** 去本应用的设置页（填车机蓝牙地址、关「只用数据线连接」）。 */
+    /** 去本应用的设置页（填车机蓝牙地址等）。 */
     val onOpenSettings: () -> Unit,
     /** 去系统里本应用的设置页（权限被永久拒绝时）。 */
     val onOpenAppSettings: () -> Unit,
@@ -159,12 +159,10 @@ private fun QrAndPin(qr: String, pin: String?, size: QrPinSize) {
     }
 }
 
-/** 等扫码时的文字：怎么扫、也可以插线，要注意的事，无线方式和广播情况。 */
+/** 等扫码时的文字：怎么扫，要注意的事，无线方式和广播情况。 */
 @Composable
 private fun ScanTexts(state: WirelessUiState) {
-    val compact = LocalCompact.current
     BodyText(wirelessHint(state))
-    Line(stringResource(R.string.home_connect_or_cable), Palette.Muted)
     if (state.addressMismatch) Line(stringResource(R.string.wireless_warning_manual_address), Palette.Warn)
     state.notice?.let { Line(wirelessNoticeText(it), Palette.Warn) }
     Line(wirelessNetworkText(state), Palette.Muted)
@@ -284,8 +282,7 @@ internal fun WirelessIdleButtons(
             PillButton(stringResource(R.string.action_reset_trust), actions.onResetTrustStore)
         // 正常空闲：设置里开了「首页显示『快速回连』」才在左边放它（拨上次那台），右边「开始连接」扫码。
         // 没开时「开始连接」独占一行。
-        // 两个按钮时整排的宽度、间距照上面两张卡片（[WAY_TILE_MAX]、[WAY_TILE_GAP]）排，各自一半，
-        // 这样「快速回连」和「开始连接」正好对在「扫码连接」「插线连接」两张卡片下面。
+        // 两个按钮时整排的宽度、间距照上面扫码卡片（[WAY_TILE_MAX]、[WAY_TILE_GAP]）排，各自一半。
         else -> if (showQuickConnect) {
             Row(
                 Modifier

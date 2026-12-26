@@ -3,8 +3,6 @@ package io.github.gcbond.openhc.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import io.github.gcbond.openhc.R
-import io.github.gcbond.openhc.connection.EndCause
-import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.core.auth.AuthFailure
 import io.github.gcbond.openhc.core.session.WirelessEndReason
 import io.github.gcbond.openhc.core.session.WirelessStep as SessionStep
@@ -41,7 +39,7 @@ internal fun wirelessHint(state: WirelessUiState): String {
         WirelessPhase.WAITING_FOR_SCAN ->
             stringResource(if (state.autoReconnect) R.string.wireless_hint_auto else R.string.wireless_hint_scan)
         WirelessPhase.CONNECTING -> stringResource(R.string.hint_connecting)
-        // 投屏段与有线相同，沿用有线的说明（分辨率、帧率、等第一帧、手机没开放触摸）。
+        // 投屏段说明（分辨率、帧率、等第一帧、手机没开放触摸）。
         WirelessPhase.PROJECTING -> {
             val p = state.projection
             val video = p.video
@@ -88,8 +86,6 @@ internal fun wirelessNoticeText(notice: WirelessNotice): String = when (notice) 
         notice.permanently -> stringResource(R.string.wireless_notice_permissions_permanent, permissionNames(notice.missing))
         else -> stringResource(R.string.wireless_notice_permissions, permissionNames(notice.missing))
     }
-    WirelessNotice.WiredActive -> stringResource(R.string.wireless_notice_wired_active)
-    WirelessNotice.WiredOnly -> stringResource(R.string.wireless_notice_wired_only)
     is WirelessNotice.TrustStoreCorrupt -> stringResource(R.string.notice_trust_corrupt, notice.reason)
     is WirelessNotice.TrustStoreUnavailable -> stringResource(R.string.notice_trust_unavailable, notice.reason)
     is WirelessNotice.StartFailed -> stringResource(R.string.notice_start_failed, notice.reason)
@@ -113,9 +109,6 @@ private fun permissionNames(permissions: List<String>): String {
 
 @Composable
 private fun endedText(cause: WirelessEndCause, direct: Boolean): String {
-    val reason = (cause as? WirelessEndCause.Session)?.reason
-    // WiFi 段的结束与有线相同，沿用有线的说法。
-    if (reason is WirelessEndReason.Wired) return noticeText(Notice.Ended(EndCause.Session(reason.reason)))
     val text = when (cause) {
         WirelessEndCause.UserStop -> stringResource(R.string.end_user_stop)
         is WirelessEndCause.Failure -> stringResource(R.string.end_failure, cause.message)
@@ -128,7 +121,7 @@ private fun endedText(cause: WirelessEndCause, direct: Boolean): String {
 @Composable
 private fun wirelessEndText(reason: WirelessEndReason, direct: Boolean): String = when (reason) {
     WirelessEndReason.LocalStop -> stringResource(R.string.end_user_stop)
-    is WirelessEndReason.Wired -> reason.toString()
+    is WirelessEndReason.Wired -> sessionEndText(reason.reason)
     is WirelessEndReason.AuthFailed -> when (reason.failure) {
         is AuthFailure.ConnectionClosed -> stringResource(R.string.wireless_end_auth_closed)
         AuthFailure.NotTrusted -> stringResource(R.string.wireless_end_not_trusted)
@@ -166,10 +159,8 @@ internal fun wirelessAutoHoldText(hold: AutoHold): String? = when (hold) {
     AutoHold.NO_KNOWN_PHONE -> stringResource(R.string.wireless_auto_hold_no_known)
     AutoHold.OVERLAY_MISSING -> stringResource(R.string.wireless_auto_hold_overlay)
     AutoHold.UI_NOT_SHOWN -> stringResource(R.string.wireless_auto_hold_ui_not_shown)
-    AutoHold.WIRED_ONLY -> stringResource(R.string.wireless_auto_hold_wired_only)
     AutoHold.DISABLED -> null
     AutoHold.PAUSED_BY_USER -> stringResource(R.string.wireless_auto_hold_paused)
-    AutoHold.WIRED_ACTIVE -> stringResource(R.string.wireless_auto_hold_wired)
     AutoHold.HOTSPOT_UNSUPPORTED -> stringResource(R.string.wireless_auto_hold_hotspot_unsupported)
     AutoHold.IDENTITY_MISSING -> stringResource(R.string.wireless_auto_hold_identity)
     AutoHold.NO_PAIRED_PHONE -> stringResource(R.string.wireless_auto_hold_no_phone)

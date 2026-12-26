@@ -8,17 +8,11 @@ enum class AutoHold {
     /** 一切就绪：手机蓝牙连上车机时会自动连接。 */
     READY,
 
-    /** 设置里开着「只用数据线连接」：完全不做无线。 */
-    WIRED_ONLY,
-
     /** 「蓝牙连上自动连接」关着。 */
     DISABLED,
 
     /** 用户点了停止：这次蓝牙连接里不再自动连，手机蓝牙重新连上车机时再连。 */
     PAUSED_BY_USER,
-
-    /** 有线连接在进行。 */
-    WIRED_ACTIVE,
 
     /** 车机系统是安卓 8.0 以下，没有本地热点：用不了无线连接。 */
     HOTSPOT_UNSUPPORTED,
@@ -26,7 +20,7 @@ enum class AutoHold {
     /** 没有身份参数。 */
     IDENTITY_MISSING,
 
-    /** 还没有配对过的手机（有线、无线配对的都算）。只剩扫码等待里用到。 */
+    /** 还没有配对过的手机。只剩扫码等待里用到。 */
     NO_PAIRED_PHONE,
 
     /** 还没有用无线连成功过的手机：自动连接只拨连成功过的手机，扫码连一次以后才会自动连。 */
@@ -69,8 +63,6 @@ internal object ReconnectPolicy {
     class Conditions(
         /** 「蓝牙连上自动连接」开着。 */
         val enabled: Boolean,
-        val wiredOnly: Boolean = false,
-        val wiredActive: Boolean = false,
         /** 系统能开本地热点（安卓 8.0 起）。 */
         val hotspotSupported: Boolean = true,
         val identityLoaded: Boolean = true,
@@ -86,9 +78,7 @@ internal object ReconnectPolicy {
     )
 
     fun hold(c: Conditions): AutoHold = when {
-        c.wiredOnly -> AutoHold.WIRED_ONLY
         !c.enabled -> AutoHold.DISABLED
-        c.wiredActive -> AutoHold.WIRED_ACTIVE
         !c.hotspotSupported -> AutoHold.HOTSPOT_UNSUPPORTED
         !c.identityLoaded -> AutoHold.IDENTITY_MISSING
         c.externalBluetoothStarting -> AutoHold.EXTERNAL_BT_STARTING
@@ -99,25 +89,13 @@ internal object ReconnectPolicy {
         !c.overlayGranted -> AutoHold.OVERLAY_MISSING
         else -> AutoHold.READY
     }
-
-    /**
-     * 无线挡不挡有线（点「开始」、开机等插线这类有线开始）：在进行的无线连接要挡；扫码等待里手机还没连上时
-     * （[WirelessUiState.waitingForReconnect]），有线来了就让给有线。
-     */
-    fun blocksWired(state: WirelessUiState): Boolean = state.active && !state.waitingForReconnect
-
-    /**
-     * 真插上了手机时：无线这边手机已经经蓝牙连上（正在连、投屏中）就不管插线（多半是在充电）；
-     * 还在等手机（扫码、等回连、车机在拨）就让给有线（插线优先）。
-     */
-    fun phoneOnWireless(state: WirelessUiState): Boolean = state.active && state.phoneConnected
 }
 
 /**
  * 车机主动回连什么时候拨、拨谁（纯逻辑，JVM 单元测试覆盖；接线见 [WirelessController]）。只在一个线程上调用。
  *
  * 分「问」和「记」两步：[onBluetoothConnected]、[onUiShown] 只回答拨不拨；真的开始拨了（连接建出来了）才调 [commitDial] 记下。
- * 没拨成（前置条件不过、有线在进行、界面没出来……）不占名额，条件补上以后还会拨。
+ * 没拨成（前置条件不过、界面没出来……）不占名额，条件补上以后还会拨。
  *
  * - 只拨用无线连成功过的手机（按蓝牙地址，调用方传入）。
  * - 手机蓝牙连上车机（[onBluetoothConnected]）：算一次新的蓝牙连接，拨这台手机。

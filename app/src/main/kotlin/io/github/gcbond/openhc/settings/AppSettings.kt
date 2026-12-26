@@ -47,14 +47,6 @@ class AppSettings(context: Context) {
         }
 
     /**
-     * 应用被「设备接入」拉起过：用户在系统框里同意过用本应用打开手机（勾了「默认」之后系统会自动授权）。
-     * 这之后（「插线时不再弹窗」开着时）有线会话先等一会儿看系统会不会自动授权，再自己弹授权框，免掉一个多余的框。
-     */
-    var usbAttachAccepted: Boolean
-        get() = prefs.getBoolean(KEY_USB_ATTACH_ACCEPTED, false)
-        set(value) = prefs.edit { putBoolean(KEY_USB_ATTACH_ACCEPTED, value) }
-
-    /**
      * 「全屏显示」：开（默认）时投屏藏起状态栏和底部导航栏、铺满整屏；关时保留底部导航栏，画面让出它的位置，
      * 声明给手机的尺寸也随之变小。下次连接生效。
      */
@@ -85,7 +77,6 @@ class AppSettings(context: Context) {
         const val KEY_FPS = "fps"
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_MANUAL_BT = "manual_bluetooth_address"
-        const val KEY_USB_ATTACH_ACCEPTED = "usb_attach_accepted"
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_DARK_THEME = "dark_theme"

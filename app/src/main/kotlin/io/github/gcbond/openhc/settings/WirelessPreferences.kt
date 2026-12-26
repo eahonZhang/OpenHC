@@ -13,14 +13,6 @@ class WirelessPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /**
-     * 只用数据线连接（默认关）：开着时完全不做无线——不发 BLE 广播、不等手机回连、不理会手机蓝牙连上，
-     * 「开始无线连接」也开始不了。只影响无线，有线照常。
-     */
-    var wiredOnly: Boolean
-        get() = prefs.getBoolean(KEY_WIRED_ONLY, false)
-        set(value) = prefs.edit { putBoolean(KEY_WIRED_ONLY, value) }
-
-    /**
      * 自动连接手机的模式（默认 [AutoConnectMode.CLIENT]：车机客户端模式，即快速回连）。
      *
      * - 车机客户端模式：应用启动、回到前台时，车机主动去拨用无线连成功过的手机（[knownPhones]）；
@@ -202,7 +194,6 @@ class WirelessPreferences(context: Context) {
         val REPUBLISH_CHOICES = intArrayOf(0, 30, 120, 600)
 
         private const val FILE = "openhc-wireless"
-        private const val KEY_WIRED_ONLY = "wired_only"
         private const val KEY_QUICK_CONNECT = "quick_connect"
         private const val KEY_USB_BLUETOOTH = "usb_bluetooth"
         private const val KEY_WIFI_DIRECT = "wifi_direct"

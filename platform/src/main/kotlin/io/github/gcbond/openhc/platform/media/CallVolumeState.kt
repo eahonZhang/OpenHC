@@ -41,7 +41,7 @@ class CallVolumeState {
 }
 
 /**
- * 全进程唯一的那一份 [CallVolumeState]（有线和无线同时只有一个连接）。任意线程可读写。
+ * 全进程唯一的那一份 [CallVolumeState]（全进程唯一）。任意线程可读写。
  *
  * [owner] 用连接自己的对象（`AudioOutput`），连接收尾时 [clear] 一次，免得标记漏掉。
  */

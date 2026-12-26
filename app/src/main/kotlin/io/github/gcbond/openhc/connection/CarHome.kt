@@ -11,7 +11,7 @@ import java.lang.ref.WeakReference
 
 /**
  * 回车机桌面：用户在投屏界面上点「车机」图标时，手机暂停投屏显示服务（[io.github.gcbond.openhc.core.session.SessionEvent.ProjectionPaused]），
- * 车机应该回自己的桌面，连接、声音、方向盘按键照常（之后从桌面点 OpenHC 回到投屏）。有线、无线共用。
+ * 车机应该回自己的桌面，连接、声音、方向盘按键照常（之后从桌面点 OpenHC 回到投屏）。
  *
  * - 只在 OpenHC 的界面在前台时处理（[attach] / [detach] 由界面在 onResume / onPause 调）；界面不在前台就已经在车机桌面了。
  * - 启动竞态：刚连上时手机会在服务开始后约 0.7 秒紧跟一次暂停（实车），这时并不是用户点的。设备会话就绪后

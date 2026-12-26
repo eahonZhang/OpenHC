@@ -1,6 +1,5 @@
 package io.github.gcbond.openhc.settings
 
-import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.wireless.WirelessPhase
 
 /**
@@ -28,15 +27,9 @@ enum class PendingSetting(val wirelessOnly: Boolean = false, val offIsImmediate:
 
 /**
  * 离开设置页时提醒「这些改动要重新连接才生效」。只在有连接正用着旧设置时提醒：已经连上的，或者已经开始、还在等手机的
- * （等插线、等扫码、在拨手机——开始时就把设置读定了）。没在连接时，下一次连接自然按新设置，不提醒。
+ * （等扫码、在拨手机——开始时就把设置读定了）。没在连接时，下一次连接自然按新设置，不提醒。
  */
 object ReconnectReminder {
-    /** 有线这次连接已经读定了设置。要拔线重插的那一下会重新开始、重新读，不算。 */
-    fun wiredUsesOldSettings(phase: Phase): Boolean = when (phase) {
-        Phase.IDLE, Phase.STOPPING, Phase.REPLUG_REQUIRED -> false
-        else -> true
-    }
-
     fun wirelessUsesOldSettings(phase: WirelessPhase): Boolean = when (phase) {
         WirelessPhase.IDLE, WirelessPhase.STOPPING -> false
         else -> true
@@ -49,10 +42,9 @@ object ReconnectReminder {
     fun changed(
         before: Map<PendingSetting, String>,
         after: Map<PendingSetting, String>,
-        wiredActive: Boolean,
         wirelessActive: Boolean,
     ): List<PendingSetting> {
-        if (!wiredActive && !wirelessActive) return emptyList()
+        if (!wirelessActive) return emptyList()
         return PendingSetting.values().filter { key ->
             val old = before[key]
             val new = after[key]

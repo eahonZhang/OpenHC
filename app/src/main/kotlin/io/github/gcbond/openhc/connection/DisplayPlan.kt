@@ -83,7 +83,7 @@ object DisplayPlan {
         /**
          * 调用方显式要求用的临时画布（无线悬浮窗按固定框比例重排手机界面时传入，见
          * [io.github.gcbond.openhc.floating.FloatingCanvas]）。不传就按 [resolution]；
-         * 不再在 DisplayPlan 里读全局状态，免得有线连接也被悬浮画布带偏。
+         * 不再在 DisplayPlan 里读全局状态，免得被悬浮画布带偏。
          */
         canvasOverride: ResolutionChoice.Fixed? = null,
     ): DisplaySettings {

@@ -163,7 +163,7 @@ internal fun TopBar(start: @Composable RowScope.() -> Unit, end: @Composable Row
 /** 顶栏宽到这个值才把深浅色切换摆在正中（两边各留得下标题和按钮）。 */
 private val TOP_BAR_CENTERED_MIN = 720.dp
 
-/** 圆角卡片：首页的无线、有线两张。 */
+/** 圆角卡片：首页的连接手机卡片。 */
 @Composable
 internal fun CardBox(
     modifier: Modifier = Modifier,

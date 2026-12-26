@@ -180,13 +180,10 @@ private fun CategoryContent(
     when (category) {
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.CONNECTION -> SettingsGroup(stringResource(R.string.settings_group_connection)) {
-            // 顺序按车主使用频率排：运行模式 → 无线方式 → 有线连接方式 → 其他。
+            // 顺序按车主使用频率排：运行模式 → 无线方式 → 其他。
             RelayModeSetting { wireless.refresh() }
             WirelessModeSetting(wireless)
-            WiredModeSetting()
-            WiredOnlySetting(wireless)
             QuickConnectSetting(wireless)
-            UsbAutoConnectSettingsSection()
             RestoreWifiSetting()
         }
         // 蓝牙相关的都收在「蓝牙选项」里，由 BluetoothAdapterSection 按本机/外置分支展示。
@@ -194,7 +191,7 @@ private fun CategoryContent(
             BluetoothAdapterSection(settings, systemBluetoothAddress, onReadCandidates, onReconnectPhone)
         }
         SettingsCategory.STARTUP ->
-            BootStartSettingsSection(autoConnect = wireless.connectOnBluetooth && !wireless.wiredOnly) {
+            BootStartSettingsSection(autoConnect = wireless.connectOnBluetooth) {
                 ConnectOnBluetoothSetting(wireless)
             }
         SettingsCategory.AUDIO -> AudioSettingsSection()

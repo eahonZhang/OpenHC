@@ -10,7 +10,6 @@ import android.provider.MediaStore
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.connection.DeviceInfo
-import io.github.gcbond.openhc.connection.UsbAutoConnect
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.startup.BootStart
@@ -151,7 +150,6 @@ internal object DiagnosticsExport {
             "界面大小" to "${AppSettings(app).uiScalePercent}%",
             "连接参数" to if (IdentityLoader.load(app) is IdentityLoader.Result.Loaded) "已带" else "缺",
             "系统读得到车机蓝牙地址" to yesNo(DeviceInfo.systemBluetoothAddress() != null),
-            "只用数据线连接" to yesNo(wireless.wiredOnly),
             "无线方式" to when {
                 wireless.carHotspot -> "车机自带热点（试验，${if (wireless.carHotspotFiveGhz) "5 GHz" else "2.4 GHz"}，" +
                     "名称密码${if (wireless.carHotspotSettings() != null) "已填" else "没填齐"}）"
@@ -166,7 +164,6 @@ internal object DiagnosticsExport {
                 io.github.gcbond.openhc.settings.AutoConnectMode.OFF -> "关闭"
             },
             "用无线连成功过的手机" to "${wireless.knownPhones.size} 台",
-            "插线时不再弹窗" to yesNo(UsbAutoConnect.isEnabled(app)),
             "开机自动打开" to yesNo(BootStart.isEnabled(app)),
             "悬浮窗权限" to yesNo(BootStart.canDrawOverlays(app)),
             "无线缺的权限" to if (missing.isEmpty()) "无" else missing.joinToString("、") { it.substringAfterLast('.') },
