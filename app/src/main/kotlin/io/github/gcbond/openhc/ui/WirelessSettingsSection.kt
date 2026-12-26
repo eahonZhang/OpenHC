@@ -59,7 +59,7 @@ internal class WirelessSettingsState(context: Context) {
     var carHotspotFiveGhz by mutableStateOf(prefs.carHotspotFiveGhz)
         private set
 
-    /** 重新读一遍设置：运行模式切到「中转」会改「无线方式」，调用后界面立即刷新，不用退出重进。 */
+    /** 重新读一遍设置：外面改了无线方式后调用，界面立即刷新，不用退出重进。 */
     fun refresh() {
         autoConnectMode = prefs.autoConnectMode
         quickConnect = prefs.quickConnect

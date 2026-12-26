@@ -113,20 +113,6 @@
             </intent-filter>
         </activity>
 
-        <!-- 中转方案的车机瘦客户端：接收中转手机转发来的音视频并显示/播放、回传触摸。可 adb 启动。 -->
-        <activity
-            android:name=".relay.RelayClientActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
-            android:exported="true"
-            android:launchMode="singleTop"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
-
-        <!-- 接收端投屏期间的前台服务：退到桌面后台时保持进程/网络，避免 relay 连接被系统掐断。 -->
-        <service
-            android:name=".relay.RelayService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
         <!-- 开机自动打开（设置里的开关启停它，默认停用）：开机广播只有系统能发。 -->
         <receiver
             android:name=".startup.BootStartReceiver"

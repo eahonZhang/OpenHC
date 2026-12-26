@@ -46,7 +46,6 @@ import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.DockCrop
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
-import io.github.gcbond.openhc.settings.RelayPreferences
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.wireless.WirelessController
 import io.github.gcbond.openhc.wireless.WirelessPhase
@@ -912,7 +911,6 @@ class FloatingProjectionService : Service() {
             if (runningFlow.value) return
             val app = context.applicationContext as? OpenHcApp ?: return
             if (!app.uiVisibility.visible) return
-            if (RelayPreferences(app).isRelay) return
             val wireless = app.wirelessIfCreated ?: return
             val state = wireless.state.value
             if (state.phase != WirelessPhase.PROJECTING) return

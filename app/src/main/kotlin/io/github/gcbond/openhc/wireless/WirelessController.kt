@@ -41,11 +41,7 @@ import io.github.gcbond.openhc.core.session.WirelessReceiverSession
 import io.github.gcbond.openhc.core.session.WirelessRunnerBridge
 import io.github.gcbond.openhc.input.MediaKeys
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
-import io.github.gcbond.openhc.relay.RelayServer
-import io.github.gcbond.openhc.relay.RemoteAudioSink
-import io.github.gcbond.openhc.relay.RemoteVideoSink
 import io.github.gcbond.openhc.platform.usbbt.UsbBtHost
-import io.github.gcbond.openhc.settings.RelayPreferences
 import io.github.gcbond.openhc.usb.UsbBluetooth
 import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
 import io.github.gcbond.openhc.platform.bluetooth.BluetoothStatus
@@ -547,20 +543,7 @@ class WirelessController(context: Context) {
         io.github.gcbond.openhc.connection.DisplayArea.activeFullScreen = fullScreen
         Log.i(TAG, "画布 ${display.width}x${display.height}（全屏${if (fullScreen) "开" else "关"}）")
         val clarity = ClarityPreferences(app).clarity
-        // 中转模式：画布改用接收端上报的分辨率/帧率/dpi（接收端才是真正显示的一方）。
-        val relayPrefs = io.github.gcbond.openhc.settings.RelayPreferences(app)
-        val baseDisplay = display.withClarity(clarity)
-        val finalDisplay = if (relayPrefs.isRelay && relayPrefs.recvWidth > 0 && relayPrefs.recvHeight > 0) {
-            io.github.gcbond.openhc.core.session.DisplaySettings(
-                width = relayPrefs.recvWidth,
-                height = relayPrefs.recvHeight,
-                fps = if (relayPrefs.recvFps > 0) relayPrefs.recvFps else baseDisplay.fps,
-                dpi = if (relayPrefs.recvDpi > 0) relayPrefs.recvDpi else baseDisplay.dpi,
-                density = if (relayPrefs.recvDensity > 0f) relayPrefs.recvDensity.toDouble() else baseDisplay.density,
-                gop = baseDisplay.gop,
-                bitrate = baseDisplay.bitrate,
-            )
-        } else baseDisplay
+        val finalDisplay = display.withClarity(clarity)
         val audio = AudioPreferences(app).toSettings()
         val mic = AudioPreferences(app).micSettings(MicPermission.granted(app))
         val beacon = beaconPlan(kind, adapter)
@@ -633,15 +616,6 @@ class WirelessController(context: Context) {
             ),
         )
         current.runner.start()
-        current.relayServer?.start()
-        if (current.relayEnabled) {
-            // 通知选中的接收端连过来（带上本机在「接收端所在网段」的 IP）。
-            val recvIp = io.github.gcbond.openhc.settings.RelayPreferences(app).selectedIp
-            val relayIp = io.github.gcbond.openhc.relay.RelayDiscovery.localIpv4(recvIp)
-            if (relayIp != null && recvIp.isNotEmpty()) {
-                Thread({ io.github.gcbond.openhc.relay.RelayDiscovery.requestConnect(recvIp, relayIp) }, "RelayNotify").start()
-            }
-        }
         watchTermination(current)
     }
 
@@ -1065,25 +1039,7 @@ class WirelessController(context: Context) {
         /** 这次连的手机的蓝牙地址：主动回连时是拨的那台，扫码时手机经蓝牙连上来才知道；投屏开始后记进「连成功过的手机」。 */
         var phoneAddress: String? = reconnect?.address
 
-        /** 是否“中转手机”模式：本机不解码/不放音，音视频经 TCP 转发给车机瘦客户端。 */
-        val relayEnabled = RelayPreferences(app).isRelay
-
-        /** 中转服务端：车机瘦客户端连进来，收输入、发音视频；非中转模式为 null。 */
-        val relayServer: RelayServer? = if (relayEnabled) {
-            RelayServer(
-                RelayPreferences(app).port,
-                onInput = { input -> sendInput(input) },
-                onControl = { cmd ->
-                    if (cmd == io.github.gcbond.openhc.relay.RelayProtocol.CTRL_STOP) this@WirelessController.stop()
-                },
-                onMic = { bytes -> mic.feedRemote(bytes) },
-                log = { msg -> Log.i(TAG, "[relay] $msg") },
-            )
-        } else null
-        private val remoteVideoSink = relayServer?.let { s -> RemoteVideoSink { bytes, ptsUs -> s.sendVideo(bytes, ptsUs) } }
-        private val remoteAudioSink = relayServer?.let { s -> RemoteAudioSink { p -> s.sendAudio(p) } }
-
-        val sink = ForwardingSink().also { if (relayEnabled) it.target = remoteVideoSink }
+        val sink = ForwardingSink()
         val startedAt = SystemClock.elapsedRealtime()
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上经桥接发给手机。 */
@@ -1096,7 +1052,7 @@ class WirelessController(context: Context) {
          * 声音出口：音频回调在协议线程上，收尾时在执行器停下之后关。日志里的连接编号加上偏移。
          * 车机这边的焦点变化投到协议线程上经桥接发给手机。
          */
-        val audio: AudioOutput? = if (relayEnabled) null else AudioOutput(
+        val audio: AudioOutput = AudioOutput(
             app, AUDIO_ID_BASE + id,
             wireless = true,
             mediaFocusChanged = { held -> MediaKeys.mediaFocus(keys, held) },
@@ -1107,17 +1063,7 @@ class WirelessController(context: Context) {
          * 车机扬声器的声音被手机麦克风收进去再送回来，就成了回音。
          */
         val mic: MicInput = MicInput(app, AUDIO_ID_BASE + id)
-        init {
-            // 中转模式：麦克风改用接收端（手机要麦克风时把格式下发，接收端采集后回传）。
-            if (relayEnabled) {
-                mic.attachRelay(
-                    sendConfig = { codec, sr, ch, bits -> relayServer?.sendMicConfig(codec, sr, ch, bits) },
-                    sendStop = { relayServer?.sendMicStop() },
-                )
-            }
-        }
-        private val audioListener: AudioStreamListener = audio ?: remoteAudioSink ?: AudioStreamListener.NONE
-        val session: WirelessReceiverSession = WirelessReceiverSession(config, sink, audioListener, mic)
+        val session: WirelessReceiverSession = WirelessReceiverSession(config, sink, audio, mic)
         init {
             // 认证通过才记住通道号：连上不等于通道对（rk3399 实测通道 26 能连上但手机 1 秒就关）。
             // 记住的是真正跑通握手的那一个，下次回连直接按它连。
@@ -1376,7 +1322,7 @@ class WirelessController(context: Context) {
         }
         // 有视频流了：让音频改用薄缓冲。视频解码到上屏只要 13ms，音频厚缓冲却要 1000ms，
         // 差一秒就是音画不同步（实测安卓 9 车机播视频时很明显）。
-        current.audio?.onVideoActive(true)
+        current.audio.onVideoActive(true)
         decoder.prepare(video.width, video.height, video.fps)
     }
 
@@ -1429,9 +1375,8 @@ class WirelessController(context: Context) {
         // 1. 协议层：会话按顺序收尾（TEARDOWN、关蓝牙、拆 WiFi 网络）；已经结束时立即返回，否则最多阻塞几秒。
         current.runner.close()
         // 2. 声音、解码器：执行器停了就不会再有回调；关闭超时、强行放弃时协议线程可能还在建解码器，见 [Attempt.decoderLock]。
-        current.audio?.close()
+        current.audio.close()
         current.mic.close()
-        current.relayServer?.stop()
         val decoder = synchronized(current.decoderLock) {
             current.sink.target = null
             mutableDecoder.value = null

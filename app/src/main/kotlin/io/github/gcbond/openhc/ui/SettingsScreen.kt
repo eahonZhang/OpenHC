@@ -181,7 +181,6 @@ private fun CategoryContent(
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.CONNECTION -> SettingsGroup(stringResource(R.string.settings_group_connection)) {
             // 顺序按车主使用频率排：运行模式 → 无线方式 → 其他。
-            RelayModeSetting { wireless.refresh() }
             WirelessModeSetting(wireless)
             QuickConnectSetting(wireless)
             RestoreWifiSetting()
