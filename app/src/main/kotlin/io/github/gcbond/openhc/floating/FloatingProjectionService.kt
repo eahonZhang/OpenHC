@@ -36,7 +36,10 @@ import io.github.gcbond.openhc.OpenHcApp
 import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.DeviceInfo
+import io.github.gcbond.openhc.connection.DisplayArea
+import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.Phase
+import io.github.gcbond.openhc.connection.ResolutionChoice
 import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
@@ -44,6 +47,7 @@ import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.projection.DockCrop
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.settings.RelayPreferences
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.wireless.WirelessController
 import io.github.gcbond.openhc.wireless.WirelessPhase
@@ -80,7 +84,8 @@ import kotlinx.coroutines.launch
  *
  * 画面来源和投屏页同一套调度（进程内唯一的 ConnectionController / WirelessController）：
  * 解码器是同一个 VideoDecoder，SurfaceView 的 Surface 谁后挂谁拿到输出，所以打开悬浮窗时窗口自动接管画面；
- * 无线画面比例和固定框不同时会重连一次调整画布，关掉后恢复车机屏幕原始画布（同样重连一次）。
+ * 无线画面比例和固定框不同时会重连一次调整画布；关掉悬浮窗只清临时画布、不立刻重连，
+ * 真正回到应用内全屏投屏页时再按需恢复车机原始画布。
  *
  * 已知限制：窗口不取焦点（FLAG_NOT_FOCUSABLE），音量键等按键事件留给车机系统，不回控手机。
  */
@@ -112,8 +117,6 @@ class FloatingProjectionService : Service() {
     private var canvasSwitchRetries = 0
     private var canvasSwitchTimeout: Runnable? = null
 
-    /** 画布重连失败主动收起时不要再触发「恢复全屏画布」的重连。 */
-    private var suppressRestore = false
     private var params: WindowManager.LayoutParams? = null
     private var windowAdded = false
     private var inForeground = false
@@ -196,7 +199,9 @@ class FloatingProjectionService : Service() {
         reasserts.clear()
         val hadSpec = FloatingCanvas.current != null
         FloatingCanvas.current = null
-        val restoreCanvas = hadSpec && !suppressRestore
+        if (hadSpec) {
+            Log.i(TAG, "悬浮投屏结束，只清除临时画布、保留当前无线连接（不立刻重连）")
+        }
         projectionView?.attachDecoder(null)
         projectionView = null
         if (windowAdded) {
@@ -222,14 +227,6 @@ class FloatingProjectionService : Service() {
             inForeground = false
         }
         runningFlow.value = false
-        if (restoreCanvas) {
-            // 悬浮窗收起：清掉临时画布，让无线重连回车机屏幕的原始画布（全屏投屏用）。
-            val wireless = (application as? OpenHcApp)?.wirelessIfCreated
-            if (wireless != null) {
-                Log.i(TAG, "悬浮投屏结束，恢复车机屏幕原始画布")
-                wireless.restartForCanvas("退出悬浮恢复全屏画布")
-            }
-        }
         super.onDestroy()
     }
 
@@ -503,6 +500,31 @@ class FloatingProjectionService : Service() {
             dockHidden,
         ) ?: return
         if (FloatingCanvas.current == want) return
+        val wstate = wireless.state.value
+        val currentVideo = wstate.projection
+        if (wstate.phase == WirelessPhase.PROJECTING &&
+            currentVideo.videoWidth == want.width && currentVideo.videoHeight == want.height
+        ) {
+            // 旧悬浮窗关闭时只清掉临时画布、不重连；再回到同一个框和 Dock 状态时，
+            // 现有无线流本来就是这个画布，直接复用、立即显示，不再断开重连。
+            FloatingCanvas.current = want
+            fullCanvasRestoreFor = null
+            Log.i(
+                TAG,
+                "按悬浮框 ${rect.width()}x${rect.height()} 目标画布 ${want.width}x${want.height} 与当前视频一致，不重连（Dock ${if (dockHidden) "收起" else "展开"}）",
+            )
+            if (canvasSwitching) {
+                canvasSwitching = false
+                switchingSpec = null
+                switchingFromAttempt = 0
+                canvasSwitchRetries = 0
+                cancelCanvasTimeout()
+                waitingText?.text = getString(R.string.floating_waiting)
+                appliedDockHidden = dockHidden
+                projectionView?.hideDock = dockHidden
+            }
+            return
+        }
         Log.i(
             TAG,
             "按悬浮框 ${rect.width()}x${rect.height()} 重排画布：${want.width}x${want.height}，" +
@@ -510,11 +532,12 @@ class FloatingProjectionService : Service() {
                 "Dock ${if (dockHidden) "收起" else "展开"}）",
         )
         FloatingCanvas.current = want
+        fullCanvasRestoreFor = null
         if (canvasSwitching) {
             // 已经在重连了：afterAttempt 会用最新画布重新开始。
             return
         }
-        if (wireless.state.value.phase == WirelessPhase.PROJECTING) {
+        if (wstate.phase == WirelessPhase.PROJECTING) {
             startCanvasSwitch(wireless, rect)
         }
     }
@@ -575,7 +598,6 @@ class FloatingProjectionService : Service() {
         }
         Log.w(TAG, "按悬浮框比例重连超时，没有可用新画面，收起悬浮窗")
         Toast.makeText(this, R.string.floating_reconnect_failed, Toast.LENGTH_LONG).show()
-        suppressRestore = true
         FloatingCanvas.current = null
         (application as? OpenHcApp)?.wirelessIfCreated?.stop()
         stopSelf()
@@ -914,6 +936,10 @@ class FloatingProjectionService : Service() {
         /** 视频裁掉 Dock 后的宽高比和框比例的允许误差。 */
         private const val CANVAS_MATCH_TOLERANCE = 0.012
 
+        /** 已为恢复全屏画布按哪种“旧视频尺寸”发起过重连：避免目标画布没达成时全屏页反复重启连接。 */
+        @Volatile
+        private var fullCanvasRestoreFor: String? = null
+
         private const val PREFS = "openhc_floating"
         private const val KEY_X = "x"
         private const val KEY_Y = "y"
@@ -955,6 +981,51 @@ class FloatingProjectionService : Service() {
         fun stop(context: Context) {
             Log.i(TAG, "请求收回悬浮画面")
             context.stopService(Intent(context, FloatingProjectionService::class.java))
+        }
+
+        /**
+         * 真正显示应用内全屏投屏页时调用：如果当前无线流还是悬浮窗画布（宽高和默认全屏画布不同），
+         * 清掉临时画布并按全屏画布重连一次。悬浮窗收起时不再无条件重连，所以没进全屏页时保持手机当前画面不动。
+         */
+        fun ensureFullScreenCanvas(context: Context) {
+            if (runningFlow.value) return
+            val app = context.applicationContext as? OpenHcApp ?: return
+            if (!app.uiVisibility.visible) return
+            if (RelayPreferences(app).isRelay) return
+            val wireless = app.wirelessIfCreated ?: return
+            val state = wireless.state.value
+            if (state.phase != WirelessPhase.PROJECTING) return
+            val settings = AppSettings(app)
+            val full = try {
+                DisplayPlan.resolve(
+                    DisplayArea.screenFor(app, settings.fullScreen),
+                    ResolutionChoice.Auto,
+                    settings.fps,
+                    settings.uiScalePercent,
+                )
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "恢复全屏画布：屏幕参数不对（${e.message}），不重连")
+                return
+            }
+            val ui = state.projection
+            val hadSpec = FloatingCanvas.current != null
+            val same = ui.videoWidth == full.width && ui.videoHeight == full.height
+            FloatingCanvas.current = null
+            if (same) {
+                fullCanvasRestoreFor = null
+                if (hadSpec) {
+                    Log.i(TAG, "全屏投屏显示：当前视频 ${ui.videoWidth}x${ui.videoHeight} 已是默认画布，清除临时画布即可，不重连")
+                }
+                return
+            }
+            val key = "${ui.videoWidth}x${ui.videoHeight}"
+            if (fullCanvasRestoreFor == key) return
+            fullCanvasRestoreFor = key
+            Log.i(
+                TAG,
+                "全屏投屏显示：恢复默认画布 ${full.width}x${full.height}（当前视频 ${ui.videoWidth}x${ui.videoHeight}，悬浮画布已清除）",
+            )
+            wireless.restartForCanvas("进入全屏投屏恢复默认画布")
         }
 
         /** 外部 showmap：解析矩形并让悬浮窗按它停靠（服务没跑就起服务）。 */
