@@ -6,6 +6,7 @@ import io.github.gcbond.openhc.wireless.WirelessPermissions.COARSE_LOCATION
 import io.github.gcbond.openhc.wireless.WirelessPermissions.FINE_LOCATION
 import io.github.gcbond.openhc.wireless.WirelessPermissions.NEARBY_WIFI_DEVICES
 import io.github.gcbond.openhc.wireless.WirelessPermissions.POST_NOTIFICATIONS
+import io.github.gcbond.openhc.wireless.WirelessPermissions.RECORD_AUDIO
 import io.github.gcbond.openhc.wireless.WirelessPermissions.WRITE_SETTINGS
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -60,6 +61,22 @@ class WirelessPermissionsTest {
         // 缺广播权限不挡扫码：不在必须的里面，申请之后也不算缺。
         assertTrue(BLUETOOTH_ADVERTISE !in WirelessPermissions.required(36))
         assertNull(WirelessPermissions.afterRequest(33, { it != BLUETOOTH_ADVERTISE }, { true }))
+    }
+
+    @Test
+    fun micPermissionIsOptionalAndAskAtMostOnceInTheSameRequest() {
+        // 开始连接时顺带申请录音权限；它不算必须权限，拒绝后连接照常。
+        assertEquals(
+            listOf(BLUETOOTH_CONNECT, NEARBY_WIFI_DEVICES, POST_NOTIFICATIONS, RECORD_AUDIO),
+            WirelessPermissions.withMic(WirelessPermissions.toRequest(33, askNotifications = true), askMic = true),
+        )
+        assertEquals(listOf(FINE_LOCATION), WirelessPermissions.withMic(listOf(FINE_LOCATION), askMic = false))
+        assertEquals(listOf(RECORD_AUDIO), WirelessPermissions.withMic(emptyList(), askMic = true))
+        assertEquals(listOf(RECORD_AUDIO), WirelessPermissions.withMic(listOf(RECORD_AUDIO), askMic = true))
+        // 拒绝录音权限不挡无线连接（afterRequest 只看必须权限）。
+        assertNull(WirelessPermissions.afterRequest(33, { it != RECORD_AUDIO }, { true }))
+        assertTrue(RECORD_AUDIO !in WirelessPermissions.required(33))
+        assertTrue(RECORD_AUDIO !in WirelessPermissions.toRequest(33, askNotifications = false))
     }
 
     @Test

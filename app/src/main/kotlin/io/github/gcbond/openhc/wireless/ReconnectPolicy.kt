@@ -118,7 +118,10 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
     private val lastDialAt = HashMap<String, Long>()
     private val dialedThisConnection = HashSet<String>()
 
-    /** 投屏过、不是用户停的结束：下一次「回到界面」拨号不受冷却限制（只放行一次，防对端断流后白等 60 秒）。 */
+    /**
+     * 投屏过、不是用户停的结束：下一次「回到界面」拨号不受冷却限制（只放行一次，防对端断流后白等 60 秒）。
+     * 只在这里读，不提前清；真的开始拨了才由 [commitDial] 清掉，拨号被前置条件拦下不占名额。
+     */
     private val rearmUi = HashSet<String>()
 
     fun onBluetoothConnected(address: String, knownPhones: Set<String>, nowMillis: Long): Decision {
@@ -138,13 +141,7 @@ internal class ReconnectTriggers(private val cooldownMillis: Long = DEFAULT_COOL
         if (knownPhones.none { key(it) == key }) return Decision.Skip("最近那台手机不在记录里")
         if (key in dialedThisConnection) return Decision.Skip("这次蓝牙连接里已经拨过，手机蓝牙重新连上车机时再拨")
         val cooling = coolingDown(key, nowMillis)
-        if (cooling != null) {
-            if (key in rearmUi) {
-                rearmUi.remove(key)
-            } else {
-                return Decision.Skip(cooling)
-            }
-        }
+        if (cooling != null && key !in rearmUi) return Decision.Skip(cooling)
         return Decision.Dial(key)
     }
 

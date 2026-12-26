@@ -59,17 +59,6 @@ internal class WirelessSettingsState(context: Context) {
     var carHotspotFiveGhz by mutableStateOf(prefs.carHotspotFiveGhz)
         private set
 
-    /** 重新读一遍设置：外面改了无线方式后调用，界面立即刷新，不用退出重进。 */
-    fun refresh() {
-        autoConnectMode = prefs.autoConnectMode
-        quickConnect = prefs.quickConnect
-        wifiDirect = prefs.wifiDirect
-        carHotspot = prefs.carHotspot
-        carHotspotName = prefs.carHotspotName
-        carHotspotPassword = prefs.carHotspotPassword
-        carHotspotFiveGhz = prefs.carHotspotFiveGhz
-    }
-
     /** 无线方式：0 车机开热点、1 直连、2 车机自带热点。下一次无线连接生效，正在进行的连接照旧。 */
     fun changeWirelessMode(mode: Int) {
         wifiDirect = mode == 1

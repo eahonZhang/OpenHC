@@ -1,8 +1,12 @@
 package io.github.gcbond.openhc.ui
 
+import android.Manifest
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +24,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,11 +35,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.AudioPreview
 import io.github.gcbond.openhc.platform.media.AudioStreamChoice
@@ -57,6 +66,25 @@ internal fun AudioSettingsSection() {
     var navigationStream by remember { mutableIntStateOf(prefs.navigationStream) }
     var mediaStream by remember { mutableIntStateOf(prefs.mediaStream) }
     var fallbacks by remember { mutableStateOf(prefs.pcmFallbacks().records.filter { it.useAac }) }
+    var micEnabled by remember { mutableStateOf(prefs.micEnabled) }
+    var micGranted by remember { mutableStateOf(MicPermission.granted(context)) }
+    val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        prefs.micPermissionAsked = true
+        micGranted = granted || MicPermission.granted(context)
+        if (!granted) {
+            Log.i(AUDIO_TAG, "用户没有给录音权限：这次不声明车机麦克风")
+            Toast.makeText(context, R.string.mic_permission_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) micGranted = MicPermission.granted(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     SettingsGroup(stringResource(R.string.settings_audio)) {
         SwitchRow(
@@ -114,6 +142,28 @@ internal fun AudioSettingsSection() {
                         fallbacks = prefs.pcmFallbacks().records.filter { it.useAac }
                     }
                 }
+            }
+        }
+        SwitchRow(
+            title = stringResource(R.string.settings_mic_enabled),
+            summary = stringResource(R.string.settings_mic_hint),
+            checked = micEnabled,
+        ) {
+            micEnabled = it
+            prefs.micEnabled = it
+        }
+        GroupRow(spacing = 4.dp) {
+            if (micGranted) {
+                RowDescription(stringResource(R.string.settings_mic_permission_granted))
+            } else {
+                RowNote(
+                    stringResource(R.string.settings_mic_permission_missing),
+                    warn = true,
+                    onClick = {
+                        prefs.micPermissionAsked = true
+                        requestMic.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                )
             }
         }
     }
@@ -243,6 +293,9 @@ private fun StreamChips(selected: Int, onSelect: (Int) -> Unit) {
 
 /** 试听结果写进声音那一路的日志（和播放同一个标签）。 */
 private const val PREVIEW_TAG = "OpenHC-Audio"
+
+/** 声音设置项操作的日志标签（和声音播放同一路）。 */
+private const val AUDIO_TAG = "OpenHC-Audio"
 
 /** 每个声道格子的宽度：「自动」两个字也放得下。 */
 private val CHIP_WIDTH = 52.dp

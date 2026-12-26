@@ -152,7 +152,7 @@ android {
 
 dependencies {
     implementation(project(":core:common"))
-    // 会话编排：把四个协议层串成一次有线连接，执行器用 java.net，安卓上直接用。
+    // 会话编排：把四个协议层串成一次投屏连接，执行器用 java.net，安卓上直接用。
     implementation(project(":core:session"))
     implementation(project(":platform"))
     // 连接状态用 StateFlow 交给界面。

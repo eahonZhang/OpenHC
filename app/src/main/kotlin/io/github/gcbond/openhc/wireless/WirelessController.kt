@@ -40,7 +40,6 @@ import io.github.gcbond.openhc.core.session.WirelessReceiverConfig
 import io.github.gcbond.openhc.core.session.WirelessReceiverSession
 import io.github.gcbond.openhc.core.session.WirelessRunnerBridge
 import io.github.gcbond.openhc.input.MediaKeys
-import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
 import io.github.gcbond.openhc.platform.usbbt.UsbBtHost
 import io.github.gcbond.openhc.usb.UsbBluetooth
 import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
@@ -314,6 +313,16 @@ class WirelessController(context: Context) {
         current.causes.onUserStop()
         apply(WirelessSignal.StopRequested)
         teardown(current)
+    }
+
+    /**
+     * 取消还没开始的重连（悬浮窗收起 / closemap）：临时画布已经清掉，不能再按旧请求把连接重开一次。
+     * 已经在收尾的连接改动不了，[afterAttempt] 也会再检查一次临时画布是否还在。
+     */
+    fun cancelCanvasRestart(why: String) = post {
+        if (!pendingCanvasRestart) return@post
+        pendingCanvasRestart = false
+        Log.i(TAG, "取消待执行的画布重连：$why")
     }
 
     /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样按模式来一次。 */
@@ -1412,10 +1421,16 @@ class WirelessController(context: Context) {
         current.phoneAddress?.let { triggers.onSessionEnded(it, current.projected, stoppedByUser = lastEndByUser) }
         if (current.stopReason == StopReason.RESTART && pendingCanvasRestart) {
             pendingCanvasRestart = false
-            Log.i(TAG, "按新画布重连：重新开始无线连接（画布=${io.github.gcbond.openhc.floating.FloatingCanvas.current}）")
-            begin(Kind.MANUAL, dial = manualDialTarget())
-            if (attempt == null) releaseForeground()
-            return
+            val canvas = FloatingCanvas.current
+            if (canvas == null) {
+                // 收尾期间悬浮窗已经收起（closemap）：临时画布清掉了，不再自动重开一次默认画布连接。
+                Log.i(TAG, "画布重连：临时画布已清除（悬浮窗已收起），不再自动重连")
+            } else {
+                Log.i(TAG, "按新画布重连：重新开始无线连接（画布=$canvas）")
+                begin(Kind.MANUAL, dial = manualDialTarget())
+                if (attempt == null) releaseForeground()
+                return
+            }
         }
         if (current.stopReason == StopReason.SERVICE_GONE) {
             setAutoHold(AutoHold.FOREGROUND_UNAVAILABLE)

@@ -117,6 +117,19 @@ class ReconnectPolicyTest {
     }
 
     @Test
+    fun uiShownRearmIsOnlyConsumedByARealDial() {
+        val t = ReconnectTriggers(cooldownMillis = 60_000)
+        t.dialNow(t.onUiShown(phone, known, 0), 0)
+        t.onSessionEnded(phone, projected = true, stoppedByUser = false)
+        // 回到界面时被冷却挡着，但这次不受冷却限制；拨号被前置条件拦下（没 commitDial）时名额要留着。
+        assertEquals(Decision.Dial(phone), t.onUiShown(phone, known, 30_000))
+        assertEquals(Decision.Dial(phone), t.onUiShown(phone, known, 31_000))
+        // 真的开始拨了才消耗放行名额，之后回到界面重新受冷却保护。
+        t.dialNow(Decision.Dial(phone), 31_000)
+        assertIs<Decision.Skip>(t.onUiShown(phone, known, 40_000))
+    }
+
+    @Test
     fun userStoppingAfterProjectedEndStillHoldsTheUiDial() {
         val t = ReconnectTriggers(cooldownMillis = 60_000)
         t.dialNow(t.onUiShown(phone, known, 0), 0)

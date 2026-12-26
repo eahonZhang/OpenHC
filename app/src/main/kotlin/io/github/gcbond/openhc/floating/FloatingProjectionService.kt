@@ -195,6 +195,8 @@ class FloatingProjectionService : Service() {
         if (hadSpec) {
             Log.i(TAG, "悬浮投屏结束，只清除临时画布、保留当前无线连接（不立刻重连）")
         }
+        // 悬浮窗收起时取消还没开始的重连（例如应用画布重连收尾中收到 closemap），不再按旧画布把连接重开一次。
+        (application as? OpenHcApp)?.wirelessIfCreated?.cancelCanvasRestart("悬浮窗收起")
         projectionView?.attachDecoder(null)
         projectionView = null
         if (windowAdded) {
@@ -928,23 +930,33 @@ class FloatingProjectionService : Service() {
             }
             val ui = state.projection
             val hadSpec = FloatingCanvas.current != null
-            val same = ui.videoWidth == full.width && ui.videoHeight == full.height
+            // 进入全屏页就不再需要临时悬浮画布：先清掉，避免后面的新连接继续沿用悬浮画布。
             FloatingCanvas.current = null
-            if (same) {
-                fullCanvasRestoreFor = null
-                if (hadSpec) {
-                    Log.i(TAG, "全屏投屏显示：当前视频 ${ui.videoWidth}x${ui.videoHeight} 已是默认画布，清除临时画布即可，不重连")
+            when (FullCanvasRestore.decide(ui.videoWidth, ui.videoHeight, full.width, full.height, fullCanvasRestoreFor)) {
+                FullCanvasRestore.Decision.WaitForVideo -> {
+                    // 解码器还没报出真实视频尺寸（0x0）：等尺寸到了投屏页会再调一次，不能拿 0x0 去触发重连。
+                    return
                 }
-                return
+                FullCanvasRestore.Decision.AlreadyFull -> {
+                    fullCanvasRestoreFor = null
+                    if (hadSpec) {
+                        Log.i(TAG, "全屏投屏显示：当前视频 ${ui.videoWidth}x${ui.videoHeight} 已是默认画布，清除临时画布即可，不重连")
+                    }
+                    return
+                }
+                FullCanvasRestore.Decision.AlreadyRestored -> return
+                FullCanvasRestore.Decision.Restart -> Unit
             }
             val key = "${ui.videoWidth}x${ui.videoHeight}"
-            if (fullCanvasRestoreFor == key) return
             fullCanvasRestoreFor = key
             Log.i(
                 TAG,
                 "全屏投屏显示：恢复默认画布 ${full.width}x${full.height}（当前视频 ${ui.videoWidth}x${ui.videoHeight}，悬浮画布已清除）",
             )
-            wireless.restartForCanvas("进入全屏投屏恢复默认画布")
+            wireless.restartForCanvas("进入全屏投屏恢复默认画布") {
+                // 无线侧没受理（连接已结束或在收尾）：清掉本次记录，下次回到投屏页还能再判断。
+                if (fullCanvasRestoreFor == key) fullCanvasRestoreFor = null
+            }
         }
 
         /** 外部 showmap：解析矩形并让悬浮窗按它停靠（服务没跑就起服务）。 */

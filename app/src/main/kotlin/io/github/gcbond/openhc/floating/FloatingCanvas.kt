@@ -129,3 +129,37 @@ object FloatingCanvas {
         return (rounded - (rounded and 1)).coerceAtLeast(2)
     }
 }
+
+/**
+ * 应用内全屏投屏页恢复默认画布时的判定（纯逻辑，JVM 单元测试覆盖）。
+ *
+ * 刚切到全屏页时视频尺寸可能还是 0x0（解码器还没报出 SPS），这时不能拿 0x0 和全屏画布比较后去重连；
+ * 等真实尺寸到了，投屏页的 DisposableEffect 会以新尺寸为 key 再调用一次。
+ */
+internal object FullCanvasRestore {
+    sealed interface Decision {
+        /** 视频尺寸还没上报，先什么都不做。 */
+        data object WaitForVideo : Decision
+
+        /** 已经是默认全屏画布，清掉临时画布即可。 */
+        data object AlreadyFull : Decision
+
+        /** 已经为这组视频尺寸发起过恢复，不重复重启连接。 */
+        data object AlreadyRestored : Decision
+
+        /** 需要按默认全屏画布重连一次。 */
+        data object Restart : Decision
+    }
+
+    fun decide(
+        videoWidth: Int,
+        videoHeight: Int,
+        fullWidth: Int,
+        fullHeight: Int,
+        restoredFor: String?,
+    ): Decision {
+        if (videoWidth <= 0 || videoHeight <= 0) return Decision.WaitForVideo
+        if (videoWidth == fullWidth && videoHeight == fullHeight) return Decision.AlreadyFull
+        return if (restoredFor == "${videoWidth}x$videoHeight") Decision.AlreadyRestored else Decision.Restart
+    }
+}

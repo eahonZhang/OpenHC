@@ -1,18 +1,18 @@
 # 架构说明
 
-## 一次有线连接的数据流
+## 一次无线连接的数据流
 
 ```
-华为手机 ══ USB 数据线 ══ 车机（OpenHC）
+华为手机 ══ 蓝牙 / WiFi ══ 车机（OpenHC）
 
- ① platform.usb      识别手机 → 申请 USB 权限 → 发 carInfo（字节由 core.nearby 生成）
-                      → 手机切换成 USB 网卡
- ② platform.net      抢占网卡接口：NTB16 组帧/拆帧、应答 ARP，
-                      IP 包经 VpnService 建的 TUN 交给系统 TCP 栈
- ③ core.nearby       控制通道（第一条 TCP 连接）上的帧收发与加解密
- ④ core.auth         首次用 6 位连接码配对，之后免码认证 → 会话密钥
- ⑤ core.dmsdp        设备会话：能力交换、服务通告与启动、时间同步、保活
- ⑥ core.hisight      投屏控制（RTSP）+ 视频流（TCP）→ H.264 → platform.media 解码上屏
+ ① platform.bluetooth 手机扫码后经经典蓝牙（RFCOMM）连上车机：控制握手、认证（RFCOMM 子通道）、
+                      WiFi 数据通道协商都在蓝牙上做；车机在手机认证通过后准备本地热点 / WiFi 直连组，
+                      把网络信息和 TCP 端口经蓝牙告诉手机
+ ② platform.wifi      手机加入车机网络后由平台层管理热点 / 直连组
+ ③ core.nearby        控制通道（手机入网后连上的第一条 TCP 连接）上的帧收发与加解密
+ ④ core.auth          首次用 6 位连接码配对，之后免码认证 → 会话密钥
+ ⑤ core.dmsdp         设备会话：能力交换、服务通告与启动、时间同步、保活
+ ⑥ core.hisight       投屏控制（RTSP）+ 视频流（TCP）→ H.264 → platform.media 解码上屏
                       触摸、按键 ← app 采集 → core.hisight 封包回传
                       车机方向盘、媒体键 ← 前台窗口 / 媒体按钮会话（app.input.MediaKeys）→ 同一条回控连接上的按键包
  ⑦ core.dmsdp（实验） 声明了扬声器时：手机触发音频数据会话 → 车机开数据端口、发 SETUP → 手机连入推流
@@ -25,11 +25,8 @@
 
 ③～⑥ 之间谁先谁后、谁连谁，由 `core.session` 串起来，见下文「会话编排」。
 
-无线连接的区别只在前半段：手机扫码后经经典蓝牙（RFCOMM）连上车机，控制握手、认证（RFCOMM 子通道）、
-WiFi 数据通道协商都在蓝牙上做；车机在手机认证通过后开热点，把热点的网络信息和 TCP 端口经蓝牙告诉手机；
-手机入网后连上的那条 TCP 等同有线的第一条控制连接，之后 ⑤⑥ 完全相同。蓝牙、WiFi 的系统接口由
-`platform.bluetooth` / `platform.wifi` 适配（把它们接到会话平台动作上的执行器、调度和界面在 `app` 的 `wireless` 包），
-交接顺序由 `core.session` 的 `WirelessReceiverSession` 串起来，
+蓝牙、WiFi 的系统接口由 `platform.bluetooth` / `platform.wifi` 适配（把它们接到会话平台动作上的执行器、
+调度和界面在 `app` 的 `wireless` 包），交接顺序由 `core.session` 的 `WirelessReceiverSession` 串起来，
 见 [`core/session/README.md`「无线连接」](../core/session/README.md#无线连接)。
 
 连成功过的手机回连不用再扫码（自动连接手机，默认开）：手机蓝牙连上车机、或界面回到前台时，车机按 SDP 主动连手机的
@@ -60,7 +57,7 @@ tools:desktop ─▶ core:session        （开发工具，不进安装包）
 
 ## 会话编排
 
-`core:session` 把四个协议层串成一次完整的有线连接，分两部分：
+`core:session` 把四个协议层串成一次完整的投屏连接，分两部分：
 
 - **`ReceiverSession`（编排器）**：持有 nearby、auth、dmsdp、hisight 的会话对象，负责层间交接。它和各层一样不做 I/O：
   调用方把 I/O 结果交给它（监听开好了、连接接受了、收到了字节、连接被关了、出错了、到时间了），

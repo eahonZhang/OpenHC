@@ -180,7 +180,7 @@ private fun CategoryContent(
     when (category) {
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.CONNECTION -> SettingsGroup(stringResource(R.string.settings_group_connection)) {
-            // 顺序按车主使用频率排：运行模式 → 无线方式 → 其他。
+            // 顺序按车主使用频率排：无线方式 → 快速回连 → 恢复车机 WiFi。
             WirelessModeSetting(wireless)
             QuickConnectSetting(wireless)
             RestoreWifiSetting()

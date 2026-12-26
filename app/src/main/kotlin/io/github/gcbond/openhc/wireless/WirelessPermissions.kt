@@ -25,6 +25,7 @@ object WirelessPermissions {
     const val COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION"
     const val POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
     const val WRITE_SETTINGS = "android.permission.WRITE_SETTINGS"
+    const val RECORD_AUDIO = "android.permission.RECORD_AUDIO"
 
     private const val M = 23
     private const val O = 26
@@ -67,6 +68,13 @@ object WirelessPermissions {
         if (askNotifications && sdkInt >= TIRAMISU) list += POST_NOTIFICATIONS
         return list
     }
+
+    /**
+     * 把可选录音权限加进这次申请列表（已经在了就不重复加）。录音权限不影响连接：
+     * 用户拒绝后 [afterRequest] 仍返回 null，照常连接，只是不向手机声明车机麦克风。
+     */
+    fun withMic(request: List<String>, askMic: Boolean): List<String> =
+        if (askMic && RECORD_AUDIO !in request) request + RECORD_AUDIO else request
 
     /**
      * 申请之后的结论：都有了返回 null；还缺就返回要提示的问题。[canAskAgain] 是系统的「是否该解释原因」：

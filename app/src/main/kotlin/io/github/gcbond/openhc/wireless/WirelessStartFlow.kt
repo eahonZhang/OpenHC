@@ -13,10 +13,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
 import io.github.gcbond.openhc.platform.bluetooth.BluetoothStatus
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 
@@ -68,17 +70,22 @@ internal class WirelessStartFlow(
             BluetoothStatus.adapter(activity)?.let { BleBeacon.support(it) is BleBeacon.Support.Available } == true,
         ) == AutoConnectMode.BEACON
         val askAdvertise = bleMode && WirelessPermissions.advertise(sdk).any { !granted(it) }
-        if (missing.isEmpty() && !askNotifications && !askAdvertise) {
+        // 录音权限只问一次，拒绝了也照常连接（只是不声明车机麦克风，之后可在设置页重新申请）。
+        val audio = AudioPreferences(activity)
+        val askMic = audio.micEnabled && !audio.micPermissionAsked && !MicPermission.granted(activity)
+        if (missing.isEmpty() && !askNotifications && !askAdvertise && !askMic) {
             controller().start()
             return
         }
         if (askNotifications) settings.notificationPermissionAsked = true
-        val request = if (missing.isEmpty()) {
+        if (askMic) audio.micPermissionAsked = true
+        val base = if (missing.isEmpty()) {
             (if (askAdvertise) WirelessPermissions.advertise(sdk) else emptyList()) +
                 (if (askNotifications) listOf(WirelessPermissions.POST_NOTIFICATIONS) else emptyList())
         } else {
             WirelessPermissions.toRequest(sdk, askNotifications, askAdvertise)
         }
+        val request = WirelessPermissions.withMic(base, askMic)
         Log.i(TAG, "申请权限：${request.joinToString()}")
         try {
             launcher.launch(request.toTypedArray())
