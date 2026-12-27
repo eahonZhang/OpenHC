@@ -364,7 +364,7 @@ class AudioFocusPolicyTest {
         assertEquals(emptyList(), policy.onTick(5_500), "被拒的申请已经放掉，不再重复放弃")
     }
 
-    /** 通话中系统真的永久拿走焦点（例如车机原生蓝牙电话或收音机长期占用）：只放掉申请，通话不能静音。 */
+    /** 来电/通话时系统真的永久拿走焦点（例如车机原生蓝牙电话或收音机长期占用）：只放掉申请，通话不能静音。 */
     @Test
     fun aPermanentLossDoesNotMuteTheCall() {
         val policy = AudioFocusPolicy(systemDucks = true)
@@ -423,6 +423,24 @@ class AudioFocusPolicyTest {
         assertEquals(emptyList(), policy.requestResult(AudioUsage.RINGTONE, Result.DELAYED, 0), "排队等焦点时不静音铃声")
         policy.soundStopped(AudioUsage.RINGTONE, 5_000)
         assertEquals(listOf(Command.Abandon(AudioUsage.RINGTONE)), policy.onTick(5_500))
+    }
+
+    /** 别的应用请求「短暂、可压低」：老系统上通话、铃声也不跟着压到三成，导航等其他用途照旧自己压低。 */
+    @Test
+    fun aDuckRequestDoesNotLowerTheCallOrRingtoneOnOldSystems() {
+        val policy = AudioFocusPolicy(systemDucks = false)
+        policy.granted(policy.callStateChanged(AudioFocusPolicy.CallPhase.RINGING, 100), 100)
+        assertEquals(emptyList(), policy.focusChanged(call, Change.LOSS_TRANSIENT_CAN_DUCK, 200), "通话不跟着压低")
+        policy.granted(policy.soundStarted(AudioUsage.RINGTONE, 300), 300)
+        assertEquals(emptyList(), policy.focusChanged(AudioUsage.RINGTONE, Change.LOSS_TRANSIENT_CAN_DUCK, 400), "铃声不跟着压低")
+
+        val navPolicy = AudioFocusPolicy(systemDucks = false)
+        navPolicy.granted(navPolicy.soundStarted(AudioUsage.NAVIGATION, 0), 0)
+        assertEquals(
+            listOf<Command>(Command.Volume(AudioUsage.NAVIGATION, Level.DUCKED)),
+            navPolicy.focusChanged(AudioUsage.NAVIGATION, Change.LOSS_TRANSIENT_CAN_DUCK, 50),
+            "其他用途照旧压低",
+        )
     }
 
     /** 反过来：铃声先出声、来电状态后到，铃声不能被通话的申请静音。 */

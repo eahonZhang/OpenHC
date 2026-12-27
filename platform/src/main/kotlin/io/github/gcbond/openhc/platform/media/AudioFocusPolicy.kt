@@ -28,7 +28,8 @@ package io.github.gcbond.openhc.platform.media
  *   （[PhoneChange.DUCK]），系统不会自动压低的老系统（安卓 8.0 以下，[systemDucks] 为 false）自己压低。
  *   拿回焦点：恢复音量，之前告诉过手机暂停或压低的，告诉它接着放（[PhoneChange.GAINED]）。
  * - **导航等短暂的几路**：失去时静音、拿回来恢复，不告诉手机（它们本来就短，手机那边也只按媒体处理）。
- * - **通话、铃声**：申请被拒、暂时失去或长期失去焦点时也不静音，照常出声（只按规则放弃焦点，见 [levelOnFocusDenied]）。
+ * - **通话、铃声**：申请被拒、暂时失去或长期失去焦点，或别的应用请求「短暂、可压低」时也不静音、不压低，照常出声
+ *   （只按规则放弃焦点，见 [levelOnFocusDenied]）。
  * - 其他几路申请被拒绝或要等（例如车机正在通话）：这一路先静音；媒体还会告诉手机暂停，拿到焦点时再告诉它接着放。
  * - **我们自己的几路互相之间**：每个用途各是系统里一个焦点客户端，我们申请一个用途时，正拿着焦点的另几个用途会各收到一次
  *   变化（申请长期 → 长期失去，短暂 → 暂时失去，短暂并压低别人 → 暂时可压低）。申请时按类型给它们各记一笔，收到对应的
@@ -297,7 +298,7 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
             }
             Change.LOSS_TRANSIENT_CAN_DUCK -> {
                 slot.state = State.DUCKED
-                setLevel(slot, if (systemDucks) Level.NORMAL else Level.DUCKED, out)
+                setLevel(slot, levelOnDuck(usage), out)
                 if (media) tellPhone(PhoneChange.DUCK, out)
             }
         }
@@ -479,6 +480,18 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
      */
     private fun levelOnFocusDenied(usage: AudioUsage): Level =
         if (usage == AudioUsage.CALL || usage == AudioUsage.RINGTONE) Level.NORMAL else Level.MUTED
+
+    /**
+     * 别的应用请求「短暂、可压低」时这一路该用的音量档。
+     *
+     * 通话、铃声不压低：和 [levelOnFocusDenied] 同理，车机上没有别的音频该压过手机传来的通话和铃声。
+     * 其余沿用原规则：系统会自己压低的（[systemDucks]）保持正常，老系统自己压低到三成。
+     */
+    private fun levelOnDuck(usage: AudioUsage): Level = when {
+        usage == AudioUsage.CALL || usage == AudioUsage.RINGTONE -> Level.NORMAL
+        systemDucks -> Level.NORMAL
+        else -> Level.DUCKED
+    }
 
     /** 焦点、通话、语音助手合起来，取最低的那一档；变了才下发。 */
     private fun apply(slot: Slot, out: MutableList<Command>) {
