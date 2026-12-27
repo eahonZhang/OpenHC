@@ -1,6 +1,9 @@
 package io.github.gcbond.openhc.platform.media
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
@@ -48,6 +51,22 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
     private var closed = false
     private var mediaHeld = false
     private val tick = Runnable { step { policy.onTick(now()) } }
+
+    /** 上一次记下的车机音频状态（模式、各路音量、输出、蓝牙 HFP/A2DP），变了才再记一行。 */
+    private var audioStateNote = ""
+
+    /** 定时看车机音频状态：通话时音频模式、SCO、铃声/通话/媒体流音量有没有变，给排查留现场。 */
+    private val audioStateTick = object : Runnable {
+        override fun run() {
+            if (closed) return
+            reportAudioState()
+            handler.postDelayed(this, AUDIO_STATE_POLL_MS)
+        }
+    }
+
+    init {
+        handler.postDelayed(audioStateTick, 0)
+    }
 
     /** 手机要这个用途的焦点；[gain] 是它要的类型（null 按用途的默认）。 */
     fun phoneRequested(usage: AudioUsage, gain: AudioFocusPolicy.Gain? = null) = post { policy.phoneRequested(usage, now(), gain) }
@@ -190,6 +209,86 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
 
     private fun now(): Long = SystemClock.elapsedRealtime()
 
+    /** 车机音频状态变了就记一行（模式、铃声/通话/媒体流音量、当前输出、蓝牙 HFP/A2DP 连接状态）。 */
+    private fun reportAudioState() {
+        val manager = audioManager ?: return
+        val note = try {
+            carAudioState(manager)
+        } catch (e: RuntimeException) {
+            return
+        }
+        if (note == audioStateNote) return
+        audioStateNote = note
+        listener.onLog("车机音频状态：$note")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun carAudioState(manager: AudioManager): String = buildString {
+        append("模式 ").append(modeLabel(manager.mode))
+        append("，铃声流 ").append(streamVolume(manager, AudioManager.STREAM_RING))
+        append("，通话音流 ").append(streamVolume(manager, AudioManager.STREAM_VOICE_CALL))
+        append("，媒体流 ").append(streamVolume(manager, AudioManager.STREAM_MUSIC))
+        append("，输出 ").append(outputLabels(manager).ifEmpty { listOf("无") }.joinToString("＋"))
+        val adapter = try {
+            BluetoothAdapter.getDefaultAdapter()
+        } catch (e: RuntimeException) {
+            null
+        }
+        if (adapter != null) {
+            append("，蓝牙 HFP ").append(profileLabel(profileState(adapter, BluetoothProfile.HEADSET)))
+            append("／A2DP ").append(profileLabel(profileState(adapter, BluetoothProfile.A2DP)))
+        }
+    }
+
+    private fun streamVolume(manager: AudioManager, stream: Int): String = try {
+        "${manager.getStreamVolume(stream)}/${manager.getStreamMaxVolume(stream)}"
+    } catch (e: RuntimeException) {
+        "未知"
+    }
+
+    private fun outputLabels(manager: AudioManager): List<String> {
+        val devices = try {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        } catch (e: RuntimeException) {
+            return emptyList()
+        }
+        return devices.map { outputLabel(it.type) }.distinct()
+    }
+
+    private fun outputLabel(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "扬声器"
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "听筒"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "蓝牙SCO"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "蓝牙A2DP"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "有线耳麦"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "有线耳机"
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB音频"
+        AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL -> "线路输出"
+        else -> "类型$type"
+    }
+
+    private fun modeLabel(mode: Int): String = when (mode) {
+        AudioManager.MODE_NORMAL -> "正常"
+        AudioManager.MODE_RINGTONE -> "响铃"
+        AudioManager.MODE_IN_CALL -> "通话（MODE_IN_CALL）"
+        AudioManager.MODE_IN_COMMUNICATION -> "通信（MODE_IN_COMMUNICATION）"
+        else -> "模式$mode"
+    }
+
+    private fun profileState(adapter: BluetoothAdapter, profile: Int): Int = try {
+        adapter.getProfileConnectionState(profile)
+    } catch (e: RuntimeException) {
+        -1
+    }
+
+    private fun profileLabel(state: Int): String = when (state) {
+        BluetoothProfile.STATE_CONNECTED -> "已连"
+        BluetoothProfile.STATE_CONNECTING -> "连接中"
+        BluetoothProfile.STATE_DISCONNECTING -> "断开中"
+        BluetoothProfile.STATE_DISCONNECTED -> "未连"
+        else -> "未知"
+    }
+
     /**
      * 铃声这一路附带车机铃声流、媒体流现在的音量，给日志看：我们只调音轨音量（`setVolume`），
      * 铃声实际响度还乘车机铃声流（[AudioManager.STREAM_RING]）的音量，为零时日志里也是「铃声音量：正常」却听不见。
@@ -208,6 +307,9 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
     }
 
     private companion object {
+        /** 多久看一次车机音频状态（只在变化时记一行）。 */
+        const val AUDIO_STATE_POLL_MS = 1_000L
+
         fun streamOf(usage: AudioUsage): Int = when (usage) {
             AudioUsage.CALL -> AudioManager.STREAM_VOICE_CALL
             AudioUsage.RINGTONE -> AudioManager.STREAM_RING

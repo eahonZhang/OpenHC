@@ -252,6 +252,13 @@ class VideoDecoder @JvmOverloads constructor(
     private var notifiedHeight = 0
     private var ticksSinceLog = 0
 
+    /** 最近一次收到视频帧的时刻（elapsedRealtime，送帧线程写、统计线程读）；0 表示还没收到过。 */
+    @Volatile
+    private var lastFrameAtMs = 0L
+
+    /** 这一轮停流从哪一刻开始（记的是停流前最后一帧的时刻），0 表示没在停流（只在统计线程上读写）。 */
+    private var stallNotedFromMs = 0L
+
     /** [presenter] 手里的输出序号属于哪个解码器。 */
     private var outputCodec: MediaCodec? = null
     private val presenter = ReplayPresenter { index, render -> releaseOutput(index, render) }
@@ -408,6 +415,7 @@ class VideoDecoder @JvmOverloads constructor(
         require(offset >= 0 && length >= 0 && offset + length <= data.size) { "范围非法" }
         if (closed) return false
         lastArrivalMs = now()
+        lastFrameAtMs = lastArrivalMs
         stats.onInput()
         scan.scan(data, offset, length)
         if (scan.sliceCount > 0) stats.onArrival(System.nanoTime(), streamPtsUs)
@@ -1197,6 +1205,7 @@ class VideoDecoder @JvmOverloads constructor(
             now, notifiedWidth, notifiedHeight, codecName, waitingForSync, waitingForInput, framePacing, vsyncGrid.periodNs,
         )
         lastStats = snapshot
+        noteFrameStall(now)
         if (options.statsLogEvery > 0 && ++ticksSinceLog >= options.statsLogEvery) {
             ticksSinceLog = 0
             Log.i(TAG, snapshot.toString())
@@ -1205,6 +1214,26 @@ class VideoDecoder @JvmOverloads constructor(
             listener.onStats(snapshot)
         } catch (e: RuntimeException) {
             Log.e(TAG, "统计回调出错", e)
+        }
+    }
+
+    /**
+     * 手机一连几秒不送新帧时记一行「视频停流」，恢复时记「视频恢复」和停了多久：
+     * 画面卡住时能跟通话、触摸的时间点对上，也能和别的统计分开看是没收到帧还是解不出来。
+     */
+    private fun noteFrameStall(now: Long) {
+        val last = lastFrameAtMs
+        if (last == 0L) return
+        val gap = now - last
+        if (stallNotedFromMs == 0L) {
+            if (gap >= VIDEO_STALL_NOTE_MS) {
+                stallNotedFromMs = last
+                Log.i(TAG, "视频停流：已经 ${gap}ms 没有收到新视频帧（解码器没卡，手机没有送帧进来）")
+            }
+        } else if (gap < VIDEO_STALL_RECOVER_MS) {
+            val stalled = last - stallNotedFromMs
+            stallNotedFromMs = 0L
+            Log.i(TAG, "视频恢复：共停流 ${stalled}ms 后收到新帧")
         }
     }
 
@@ -1250,6 +1279,10 @@ class VideoDecoder @JvmOverloads constructor(
 
         /** 每个新解码器头几帧打一行「到达后等了多久才送进去」。 */
         const val LOG_FIRST_FEEDS = 3
+
+        /** 这么久（2.5 秒）没收到新帧就记「视频停流」；间隔回到这个值以下算恢复。 */
+        const val VIDEO_STALL_NOTE_MS = 2_500L
+        const val VIDEO_STALL_RECOVER_MS = 1_500L
 
         /** 这么久（1 秒）没有帧要显示，就不再要刷新回调；下一帧来了再要。 */
         const val VSYNC_IDLE_NS = 1_000_000_000L

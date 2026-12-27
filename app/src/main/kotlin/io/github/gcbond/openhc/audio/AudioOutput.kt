@@ -26,6 +26,9 @@ import io.github.gcbond.openhc.platform.media.CallVolumeGate
 import io.github.gcbond.openhc.settings.AudioPreferences
 import java.io.Closeable
 import java.util.EnumMap
+import java.util.Locale
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 /**
  * 一次连接的声音出口：接会话的音频回调（都在协议线程上），按数据会话里的每一路（SSRC）和它该放的通道各建一个
@@ -105,6 +108,9 @@ internal class AudioOutput(
     private var closed = false
     private var muted = 0L
 
+    /** 看每一路有没有长时间收不到新包（[quietWatch]，第一次收到音频包时起）。 */
+    private var quietWatch: Thread? = null
+
     /**
      * 视频是不是在播（决定音乐用厚缓冲还是薄缓冲）。
      *
@@ -134,6 +140,49 @@ internal class AudioOutput(
         private var sounding = false
         private var finished = false
 
+        /** 最近一次收到这一路音频包的时刻，0 表示还没收到过。在 [lock] 里写、看门线程读。 */
+        var lastPacketAt = 0L
+
+        /** 记过「停收」时的那一包时刻，0 表示没在停收。在 [lock] 里读写。 */
+        var quietFrom = 0L
+
+        /** 这一统计窗口的 PCM 峰值（绝对值）、平方和与采样数（只对铃声、通话算）。 */
+        private var pcmPeak = 0
+        private var pcmSumSquares = 0.0
+        private var pcmSamples = 0L
+
+        /** 记下这一包 PCM 的幅度：后面判断声音小是手机发来的幅度小，还是车机音量档低。 */
+        fun notePcmLevel(data: ByteArray, offset: Int, length: Int, bigEndian: Boolean) {
+            var i = offset
+            val end = offset + length - 1
+            while (i < end) {
+                val hi = data[i + if (bigEndian) 0 else 1].toInt() and 0xFF
+                val lo = data[i + if (bigEndian) 1 else 0].toInt() and 0xFF
+                val sample = ((hi shl 8) or lo).toShort().toInt()
+                val magnitude = if (sample < 0) -sample else sample
+                if (magnitude > pcmPeak) pcmPeak = magnitude
+                pcmSumSquares += sample.toDouble() * sample
+                pcmSamples++
+                i += 2
+            }
+        }
+
+        /** 这一统计窗口的 PCM 幅度说明（没有采样时为空串）。 */
+        fun pcmLevelNote(): String {
+            if (pcmSamples == 0L) return ""
+            val rms = sqrt(pcmSumSquares / pcmSamples)
+            return "；PCM 峰值 ${dbfs(pcmPeak.toDouble())}，均方根 ${dbfs(rms)}（$pcmSamples 个采样）"
+        }
+
+        fun resetPcmLevel() {
+            pcmPeak = 0
+            pcmSumSquares = 0.0
+            pcmSamples = 0L
+        }
+
+        private fun dbfs(value: Double): String =
+            if (value <= 0.0) "静音" else String.format(Locale.ROOT, "%.1f dBFS", 20 * log10(value / 32768.0))
+
         override fun onAudioPlayerEvent(event: AudioPlayer.Event) {
             Log.i(TAG, "[$attemptId] ${label()}播放器：$event")
             when (event) {
@@ -162,6 +211,12 @@ internal class AudioOutput(
         fun finish() {
             synchronized(this) { finished = true }
             sound(false)
+            val level = synchronized(this) {
+                val note = pcmLevelNote()
+                resetPcmLevel()
+                note
+            }
+            if (level.isNotEmpty()) Log.i(TAG, "[$attemptId] ${label()}关闭前：${level.trimStart('；')}")
             player.close()
         }
 
@@ -257,21 +312,34 @@ internal class AudioOutput(
             }
             val stream = streamFor(packet, stale) ?: return
             val target = stream.player
+            startQuietWatchIfNeeded()
+            if (stream.quietFrom != 0L) {
+                Log.i(TAG, "[$attemptId] ${stream.label()}恢复收包：停了 ${now - stream.quietFrom}ms")
+                stream.quietFrom = 0L
+            }
+            stream.lastPacketAt = now
             when (packet.codec) {
-                AudioCodec.PCM -> target.queuePcm(
-                    packet.data, packet.offset, packet.length, packet.byteOrder == PcmByteOrder.BIG_ENDIAN,
-                )
+                AudioCodec.PCM -> {
+                    if (stream.usage == AudioUsage.RINGTONE || stream.usage == AudioUsage.CALL) {
+                        stream.notePcmLevel(
+                            packet.data, packet.offset, packet.length, packet.byteOrder == PcmByteOrder.BIG_ENDIAN,
+                        )
+                    }
+                    target.queuePcm(packet.data, packet.offset, packet.length, packet.byteOrder == PcmByteOrder.BIG_ENDIAN)
+                }
                 AudioCodec.AAC -> target.queueAac(packet.data, packet.offset, packet.length)
             }
             stream.packets++
             if (stream.packets % STATS_EVERY == 0L) {
                 val underruns = target.trackUnderruns?.let { "，音轨欠载 $it 次" } ?: ""
                 val dup = if (supersededPackets > 0) "，控制连接重复丢 $supersededPackets 包" else ""
+                val level = stream.pcmLevelNote()
+                if (level.isNotEmpty()) stream.resetPcmLevel()
                 Log.i(
                     TAG,
                     "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted$dup）；${target.latency ?: "延迟还没测到"}；" +
                         "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
-                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns",
+                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns$level",
                 )
             }
         }
@@ -393,6 +461,40 @@ internal class AudioOutput(
     }
 
     /**
+     * 每一路久没有新包时记一行「停收」、下一包来时记恢复了多久（看门线程，只有第一次真的收到音频包才起）。
+     * 视频停流时对照它就能分清是只有视频停了，还是手机整条媒体流都没发。
+     */
+    private fun startQuietWatchIfNeeded() {
+        if (quietWatch != null) return
+        quietWatch = Thread({
+            while (true) {
+                try {
+                    Thread.sleep(QUIET_POLL_MS)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+                val notes = ArrayList<String>(1)
+                val stop = synchronized(lock) {
+                    if (closed) return@synchronized true
+                    val now = SystemClock.elapsedRealtime()
+                    for (stream in streams.values) {
+                        if (stream.lastPacketAt > 0 && stream.quietFrom == 0L && now - stream.lastPacketAt >= QUIET_AFTER_MS) {
+                            stream.quietFrom = stream.lastPacketAt
+                            notes += "[$attemptId] ${stream.label()}停收：已经 ${now - stream.lastPacketAt}ms 没有收到新包"
+                        }
+                    }
+                    false
+                }
+                for (note in notes) Log.i(TAG, note)
+                if (stop) return@Thread
+            }
+        }, "OpenHC-AudioQuiet").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /**
      * 这一路的播放器：没有就建（格式取自数据会话，编码按载荷判断）。放不了的数据会话返回 null。
      * 编码变了的旧播放器从表里拿掉、放进 [stale]（持有 [lock] 时不关它）。
      */
@@ -475,6 +577,10 @@ internal class AudioOutput(
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L
+
+        /** 这一路超过这么久（2.5 秒）没收到新包就记「停收」；看门线程每 0.5 秒看一次。 */
+        private const val QUIET_AFTER_MS = 2_500L
+        private const val QUIET_POLL_MS = 500L
 
         fun encodingOf(codec: AudioCodec): AudioPlayer.Encoding =
             if (codec == AudioCodec.PCM) AudioPlayer.Encoding.PCM_16 else AudioPlayer.Encoding.AAC

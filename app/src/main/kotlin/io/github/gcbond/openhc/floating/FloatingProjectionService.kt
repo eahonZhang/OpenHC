@@ -43,6 +43,7 @@ import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.media.describe
 import io.github.gcbond.openhc.projection.DockCrop
 import io.github.gcbond.openhc.projection.DockOverlayProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
@@ -578,6 +579,7 @@ class FloatingProjectionService : Service() {
     private fun applyTouchResets() {
         if (appliedReset == wirelessTouchResets) return
         appliedReset = wirelessTouchResets
+        Log.i(TAG, "发送端报告触摸状态对不上（第 $wirelessTouchResets 次），清掉本地手势重来")
         projectionView?.resetTouches()
     }
 
@@ -722,7 +724,12 @@ class FloatingProjectionService : Service() {
 
     /** 悬浮窗里的触摸交给无线调度，换算成回控事件发给手机。 */
     private fun deliverInput(input: HiSightInput) {
-        if (canvasSwitching) return
+        if (canvasSwitching) {
+            if (!(input is HiSightInput.Touch && input.action == HiSightInput.Touch.Action.MOVE)) {
+                Log.i(TAG, "触摸丢弃（画布切换重连中）：${input.describe()}")
+            }
+            return
+        }
         (application as OpenHcApp).wireless.sendInput(input)
     }
 

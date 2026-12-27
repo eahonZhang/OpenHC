@@ -49,6 +49,7 @@ import io.github.gcbond.openhc.platform.bluetooth.RfcommClient
 import io.github.gcbond.openhc.platform.bluetooth.RfcommServer
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.platform.media.VideoDecoder
+import io.github.gcbond.openhc.platform.media.describe
 import io.github.gcbond.openhc.platform.wifi.CarHotspot
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSwitch
@@ -387,21 +388,44 @@ class WirelessController(context: Context) {
 
     /** 投屏视图换算好的触摸（主线程）。回控就绪前不发；发送在协议线程上做，异常就地接住。 */
     fun sendInput(input: HiSightInput) {
-        val current = inputTarget ?: return
-        if (!current.inputReady) return
+        val current = inputTarget
+        if (current == null) {
+            noteTouchDrop(input, "当前没有连接在投屏")
+            return
+        }
+        if (!current.inputReady) {
+            noteTouchDrop(input, "[${current.id}] 回控还没就绪")
+            return
+        }
+        if (!isMove(input)) Log.i(TAG, "[${current.id}] 触摸发给手机：${input.describe()}")
         current.runner.submit {
             try {
                 current.bridge.sendInput(input)
             } catch (e: IllegalStateException) {
-                Log.d(TAG, "触摸状态对不上，清掉重来：${e.message}")
+                Log.d(TAG, "触摸状态对不上，清掉重来（${input.describe()}）：${e.message}")
                 mutableTouchResets.update { it + 1 }
                 emptyList()
             } catch (e: IllegalArgumentException) {
-                Log.w(TAG, "触摸不合法，丢弃：${e.message}")
+                Log.w(TAG, "触摸不合法，丢弃（${input.describe()}）：${e.message}")
                 emptyList()
             }
         }
     }
+
+    /** 拖动里的移动事件很多，丢弃日志一秒最多记一条；按下、抬起每次都记。 */
+    private var lastMoveDropLogAt = 0L
+
+    private fun noteTouchDrop(input: HiSightInput, why: String) {
+        if (isMove(input)) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastMoveDropLogAt < 1_000L) return
+            lastMoveDropLogAt = now
+        }
+        Log.i(TAG, "触摸丢弃（$why）：${input.describe()}")
+    }
+
+    private fun isMove(input: HiSightInput): Boolean =
+        input is HiSightInput.Touch && input.action == HiSightInput.Touch.Action.MOVE
 
     fun addHostListener(listener: HostListener) {
         hostListeners += listener

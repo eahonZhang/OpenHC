@@ -21,6 +21,7 @@ import io.github.gcbond.openhc.platform.media.DisplayRefreshRate
 import io.github.gcbond.openhc.platform.media.TouchMapper
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.platform.media.VideoViewport
+import io.github.gcbond.openhc.platform.media.describe
 import io.github.gcbond.openhc.platform.media.onMotionEvent
 import io.github.gcbond.openhc.settings.AppSettings
 import java.nio.ByteBuffer
@@ -180,6 +181,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             mainHandler.post { resetTouches() }
             return
         }
+        Log.i(TAG, "清掉本地触摸状态（发送端说状态对不上，当前手势作废）")
         touchMapper.reset()
     }
 
@@ -192,7 +194,19 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     // 触摸原样转给手机，本地没有点击动作，无障碍的 performClick 没有意义。
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        deliver(touchMapper.onMotionEvent(event))
+        val touches = touchMapper.onMotionEvent(event)
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+            val what = if (action == MotionEvent.ACTION_DOWN) "按下" else "抬起"
+            val where = "视图 (${event.x.toInt()},${event.y.toInt()})，画面 ${videoWidth}x$videoHeight" +
+                "，Dock ${if (showDock) "展开" else "收起"}"
+            if (touches.isEmpty()) {
+                Log.i(TAG, "触摸没换算成手机坐标（$what $where）：不在画面内或这一下没按上")
+            } else {
+                Log.i(TAG, "触摸换算（$what $where）→ ${touches.joinToString("、") { it.describe() }}")
+            }
+        }
+        deliver(touches)
         return true
     }
 
