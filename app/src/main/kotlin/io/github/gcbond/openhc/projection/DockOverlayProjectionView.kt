@@ -509,8 +509,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         /** 按下点在画面外、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
 
-        /** Dock 浮层透明度（0 全透明，1 不透明）。 */
-        const val DOCK_OVERLAY_ALPHA = 0.85f
+        /** Dock 浮层不透明度（0 全透明，1 不透明）；越大越盖住内容，越小越透。 */
+        const val DOCK_OVERLAY_ALPHA = 0.75f
 
         const val VERTEX_STRIDE_BYTES = 4 * 4
         const val VERTEX_BYTES = 4 * VERTEX_STRIDE_BYTES
