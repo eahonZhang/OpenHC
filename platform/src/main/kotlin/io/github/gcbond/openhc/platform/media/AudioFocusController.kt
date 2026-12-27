@@ -111,7 +111,7 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
             when (command) {
                 is AudioFocusPolicy.Command.Request -> {
                     val result = request(command.usage, command.gain)
-                    listener.onLog("音频焦点：$command → ${result.label()}")
+                    listener.onLog("音频焦点：$command → ${result.label()}${ringtoneStreamNote(command.usage)}")
                     execute(policy.requestResult(command.usage, result, now()))
                 }
                 is AudioFocusPolicy.Command.Abandon -> {
@@ -119,7 +119,7 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
                     listener.onLog("音频焦点：$command")
                 }
                 is AudioFocusPolicy.Command.Volume -> {
-                    listener.onLog("音频焦点：$command")
+                    listener.onLog("音频焦点：$command${ringtoneStreamNote(command.usage)}")
                     listener.onVolume(command.usage, command.level.volume)
                 }
                 is AudioFocusPolicy.Command.NotifyPhone -> {
@@ -189,6 +189,23 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
     }
 
     private fun now(): Long = SystemClock.elapsedRealtime()
+
+    /**
+     * 铃声这一路附带车机铃声流、媒体流现在的音量，给日志看：我们只调音轨音量（`setVolume`），
+     * 铃声实际响度还乘车机铃声流（[AudioManager.STREAM_RING]）的音量，为零时日志里也是「铃声音量：正常」却听不见。
+     */
+    private fun ringtoneStreamNote(usage: AudioUsage): String {
+        if (usage != AudioUsage.RINGTONE) return ""
+        val manager = audioManager ?: return ""
+        return try {
+            val ring = AudioManager.STREAM_RING
+            val music = AudioManager.STREAM_MUSIC
+            "，车机铃声流音量 ${manager.getStreamVolume(ring)}/${manager.getStreamMaxVolume(ring)}" +
+                "（媒体流 ${manager.getStreamVolume(music)}/${manager.getStreamMaxVolume(music)}）"
+        } catch (e: RuntimeException) {
+            ""
+        }
+    }
 
     private companion object {
         fun streamOf(usage: AudioUsage): Int = when (usage) {

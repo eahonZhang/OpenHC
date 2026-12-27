@@ -30,8 +30,8 @@
   `format` 1（16 位）的 profile 时手机改发 PCM。两条路都已真机验证；SETUP 的 `Codec` 头不影响手机选哪种编码。
 - 多音频总线（`Speaker.multiBus`，默认开）：`extendInfo` 是 `{"MultiAudioBusCap":"true","MultiAudioBusPolicy":"8:4096:1"}`
   （两个值都是字符串）。手机见到它就分流：音乐固定在第 8 路、一直在发；导航语音单独在第 0 路、只在播报时有包。
-  RTP 的 SSRC 低 16 位是 1000 + 路号，高 16 位是用途号（安卓 `USAGE_*` 的取值，例如通话 2、铃声 6；0 表示没带），
-  见 `audio.AudioBus`。通话、铃声和媒体在同一个数据会话里，按 SSRC 分路。
+  RTP 的 SSRC 低 16 位是 1000 + 路号，高 16 位是用途号（安卓 `USAGE_*` 的取值，例如通话 2、铃声 6；
+  手机来电响铃的包实测带 32，也按铃声放；0 表示没带），见 `audio.AudioBus`。通话、铃声和媒体在同一个数据会话里，按 SSRC 分路。
 
 **按手机定声明**（`audio.SpeakerPlan`）：手机的设备信息（命令 101）里的 deviceId 算出一个本地编号（`audio.PhoneRef`，
 SHA-256 前 8 字节）。`Speaker.codec` 是 PCM、而这台手机在 `Speaker.aacPhones` 里时，这次连接改声明 AAC。
