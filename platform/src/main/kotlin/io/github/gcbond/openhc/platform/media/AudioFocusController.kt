@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.platform.media
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothProfile
 import android.content.Context
@@ -275,6 +276,8 @@ class AudioFocusController(context: Context, private val listener: Listener) : C
         else -> "模式$mode"
     }
 
+    /** app 清单已声明 BLUETOOTH_CONNECT；没授予时这里抛的 SecurityException 会被接住，显示「未知」。 */
+    @SuppressLint("MissingPermission")
     private fun profileState(adapter: BluetoothAdapter, profile: Int): Int = try {
         adapter.getProfileConnectionState(profile)
     } catch (e: RuntimeException) {
