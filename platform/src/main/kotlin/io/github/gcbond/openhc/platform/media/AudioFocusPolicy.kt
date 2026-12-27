@@ -28,7 +28,8 @@ package io.github.gcbond.openhc.platform.media
  *   （[PhoneChange.DUCK]），系统不会自动压低的老系统（安卓 8.0 以下，[systemDucks] 为 false）自己压低。
  *   拿回焦点：恢复音量，之前告诉过手机暂停或压低的，告诉它接着放（[PhoneChange.GAINED]）。
  * - **导航等短暂的几路**：失去时静音、拿回来恢复，不告诉手机（它们本来就短，手机那边也只按媒体处理）。
- * - 申请被拒绝或要等（例如车机正在通话）：这一路先静音；媒体还会告诉手机暂停，拿到焦点时再告诉它接着放。
+ * - **通话、铃声**：申请被拒或暂时失去焦点时也不静音，照常出声（见 [levelOnFocusDenied]）。
+ * - 其他几路申请被拒绝或要等（例如车机正在通话）：这一路先静音；媒体还会告诉手机暂停，拿到焦点时再告诉它接着放。
  * - **我们自己的几路互相之间**：每个用途各是系统里一个焦点客户端，我们申请一个用途时，正拿着焦点的另几个用途会各收到一次
  *   变化（申请长期 → 长期失去，短暂 → 暂时失去，短暂并压低别人 → 暂时可压低）。申请时按类型给它们各记一笔，收到对应的
  *   变化就不理会（例如来电后铃声那一路出声，通话不能因此被静音；播报中开始放歌，播报不能因此被掐掉）；申请被拒绝时撤掉。
@@ -255,12 +256,12 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
             }
             Result.DELAYED -> {
                 slot.state = State.DELAYED
-                setLevel(slot, Level.MUTED, out)
+                setLevel(slot, levelOnFocusDenied(usage), out)
                 if (usage == AudioUsage.MEDIA) tellPhone(PhoneChange.LOST_TRANSIENT, out)
             }
             Result.FAILED -> {
                 slot.state = State.LOST
-                setLevel(slot, Level.MUTED, out)
+                setLevel(slot, levelOnFocusDenied(usage), out)
                 if (usage == AudioUsage.MEDIA) tellPhone(PhoneChange.LOST_TRANSIENT, out)
                 expectSelfChanges(slot, slot.gain, -1)
             }
@@ -291,7 +292,7 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
             }
             Change.LOSS_TRANSIENT -> {
                 slot.state = State.LOST_TRANSIENT
-                setLevel(slot, Level.MUTED, out)
+                setLevel(slot, levelOnFocusDenied(usage), out)
                 if (media) tellPhone(PhoneChange.LOST_TRANSIENT, out)
             }
             Change.LOSS_TRANSIENT_CAN_DUCK -> {
@@ -468,6 +469,16 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
         slot.focusLevel = level
         apply(slot, out)
     }
+
+    /**
+     * 申请被拒、要等、或系统通知暂时失去焦点时这一路该用的音量档。
+     *
+     * 通话、铃声不静音：实测（2026-12-27 日志）车机连着手机蓝牙时来电，通话焦点拿到后不到 1 秒系统就回
+     * 「暂时失去焦点」并一直占到挂断，铃声焦点申请也被拒绝；照常静音会让整通电话听不见对方、来电也不响铃。
+     * 车机上没有别的音频该在这时压过手机传来的通话和铃声，丢了焦点也照常出声。
+     */
+    private fun levelOnFocusDenied(usage: AudioUsage): Level =
+        if (usage == AudioUsage.CALL || usage == AudioUsage.RINGTONE) Level.NORMAL else Level.MUTED
 
     /** 焦点、通话、语音助手合起来，取最低的那一档；变了才下发。 */
     private fun apply(slot: Slot, out: MutableList<Command>) {

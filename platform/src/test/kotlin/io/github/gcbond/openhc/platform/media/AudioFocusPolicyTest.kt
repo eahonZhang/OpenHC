@@ -339,6 +339,31 @@ class AudioFocusPolicyTest {
         assertEquals(emptyList(), policy.soundStarted(call, 5_600), "接通后的声音不被吃掉")
     }
 
+    /** 通话焦点拿到后系统真的通知「暂时失去」（车机连着手机蓝牙时来电就会被系统蓝牙电话抢走直到挂断）：通话不能静音。 */
+    @Test
+    fun aRealTransientLossDoesNotMuteTheCall() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        policy.granted(policy.callStateChanged(AudioFocusPolicy.CallPhase.RINGING, 1_000), 1_000)
+        policy.granted(policy.callStateChanged(AudioFocusPolicy.CallPhase.ACTIVE, 5_000), 5_000)
+        assertEquals(emptyList(), policy.focusChanged(call, Change.LOSS_TRANSIENT, 1_800), "通话音量不该被静音")
+        assertEquals(emptyList(), policy.onTick(60_000), "通话中不因为丢了焦点就静音")
+        assertEquals(
+            listOf(Command.Volume(media, Level.NORMAL), Command.Abandon(call)),
+            policy.callStateChanged(AudioFocusPolicy.CallPhase.IDLE, 90_000),
+        )
+    }
+
+    /** 铃声焦点被系统拒绝（系统蓝牙电话占着焦点）：铃声这一路也不能静音。 */
+    @Test
+    fun aRefusedRingtoneDoesNotMuteTheRingtone() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        val policyRequest = policy.soundStarted(AudioUsage.RINGTONE, 0)
+        assertEquals(listOf(Command.Request(AudioUsage.RINGTONE, Gain.TRANSIENT)), policyRequest)
+        assertEquals(emptyList(), policy.requestResult(AudioUsage.RINGTONE, Result.FAILED, 0), "被拒也不静音")
+        policy.soundStopped(AudioUsage.RINGTONE, 5_000)
+        assertEquals(emptyList(), policy.onTick(5_500), "被拒的申请已经放掉，不再重复放弃")
+    }
+
     /** 反过来：铃声先出声、来电状态后到，铃声不能被通话的申请静音。 */
     @Test
     fun theCallStateAfterTheRingtoneDoesNotMuteTheRingtone() {

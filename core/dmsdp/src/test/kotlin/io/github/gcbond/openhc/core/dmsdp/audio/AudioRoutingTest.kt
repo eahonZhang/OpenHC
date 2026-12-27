@@ -57,6 +57,7 @@ class AudioRoutingTest {
         assertEquals(AudioRoute.CALL, router.route(2, usage = 2))
         assertEquals(AudioRoute.CALL, router.route(AudioBus.UNKNOWN, usage = 3))
         assertEquals(AudioRoute.RINGTONE, router.route(0, usage = 6))
+        assertEquals(AudioRoute.RINGTONE, router.route(4, usage = 32), "手机来电响铃的数据包用途 32")
         assertEquals(AudioRoute.NAVIGATION, router.route(5, usage = 12))
         assertEquals(AudioRoute.VOICE, router.route(5, usage = 16))
         assertEquals(AudioRoute.MEDIA, router.route(0, usage = 1), "没看出分流：媒体用途的第 0 路照旧当媒体")
@@ -68,6 +69,7 @@ class AudioRoutingTest {
         val off = AudioRouter(multiBus = false)
         assertEquals(AudioRoute.CALL, off.route(2, usage = 2), "关掉多总线也不把通话混进媒体")
         assertEquals(AudioRoute.RINGTONE, off.route(0, usage = 6))
+        assertEquals(AudioRoute.RINGTONE, off.route(4, usage = 32), "关掉多总线也不把来电铃声混进媒体")
         assertEquals(AudioRoute.MEDIA, off.route(0, usage = 12), "关掉多总线时导航当媒体")
     }
 

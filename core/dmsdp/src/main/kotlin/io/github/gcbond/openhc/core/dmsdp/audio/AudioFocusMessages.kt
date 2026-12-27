@@ -28,13 +28,14 @@ enum class AudioRoute(val label: String) {
         /**
          * 用途号对应的出声通道。用途号与安卓 `AudioAttributes.USAGE_*` 的取值相同：1 媒体、14 游戏 → 媒体；12 导航 → 导航；
          * 2、3 通话 → 通话；6 铃声 → 铃声；4、5、7～11、13、16～18（闹钟、通知、提示音、语音助手等）→ 提示与语音
-         * （本机的归类）。0（未知）和其他值返回 null。
+         * （本机的归类）。32 也是铃声：手机来电响铃的音频包带这个用途（实测 2026-12-27 日志，两通来电都在铃声焦点
+         * 请求后约 0.7 秒出现、响几秒，标准铃声 6 没在数据包里出现过）。0（未知）和其他值返回 null。
          */
         fun ofUsage(usage: Int): AudioRoute? = when (usage) {
             USAGE_MEDIA, USAGE_GAME -> MEDIA
             USAGE_NAVIGATION -> NAVIGATION
             USAGE_CALL, USAGE_CALL_SIGNALLING -> CALL
-            USAGE_RINGTONE -> RINGTONE
+            USAGE_RINGTONE, USAGE_RINGTONE_DATA -> RINGTONE
             4, 5, in 7..11, 13, 16, 17, 18 -> VOICE
             else -> null
         }
@@ -45,6 +46,9 @@ enum class AudioRoute(val label: String) {
         const val USAGE_RINGTONE = 6
         const val USAGE_NAVIGATION = 12
         const val USAGE_GAME = 14
+
+        /** 手机来电响铃的音频包在 SSRC 高 16 位带的用途号（安卓标准铃声是 6）。 */
+        const val USAGE_RINGTONE_DATA = 32
     }
 }
 
