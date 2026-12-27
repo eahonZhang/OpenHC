@@ -134,7 +134,7 @@ class VideoViewportTest {
         assertEquals(173, vp.videoX(vp.dockOverlayWidth - 0.01f))
 
         // 浮层右边：回到内容列（内容本身从 sourceLeft 开始，浮层盖住的就是内容最左这一截）。
-        assertEquals((vp.sourceLeft * 2).toDouble(), vp.videoX(vp.dockOverlayWidth + 1f).toDouble(), 1.0)
+        assertEquals(vp.sourceLeft * 2, vp.videoX(vp.dockOverlayWidth + 0.01f))
         assertEquals(1765, vp.videoX(vp.width - 0.01f))
     }
 

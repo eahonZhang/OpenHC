@@ -50,6 +50,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     var onInput: ((HiSightInput) -> Unit)? = null
 
     /** Dock 浮层是否显示（true=展开，false=收起）。只切浮层显隐，页面不变；任意线程（会转主线程）。 */
+    @Volatile
     var showDock: Boolean = false
         set(value) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -65,11 +66,19 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     // 帧回调放在独立线程：主线程忙（车机上偶尔会卡几百毫秒）时不要拖住送显。
-    private val frameThread = HandlerThread("OpenHC-DockFrame").apply { start() }
-    private val frameHandler = Handler(frameThread.looper)
+    // 挂到窗口上才启动：窗口加不上的失败路径里视图从未 attach，不会有 onDetached 可以收线程。
+    private var frameThread: HandlerThread? = null
+    private var frameHandler: Handler? = null
     private val touchMapper = TouchMapper(edgeSlopPx = EDGE_SLOP_DP * resources.displayMetrics.density)
     private val renderer = Renderer()
     private val glView = object : GLSurfaceView(context) {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            // 新的 Surface 从这一刻开始才算「活着」；销毁状态由 surfaceDestroyed 置位，避免和
+            // GL 线程上晚到的 onSurfaceCreated 交错。
+            renderer.beginCreate()
+            super.surfaceCreated(holder)
+        }
+
         override fun surfaceDestroyed(holder: SurfaceHolder) {
             // GLSurfaceView 的 Renderer 没有 Surface 销毁回调，只能在这里拦：先把纹理和 Surface 收走，
             // 再交给父类销毁 EGL surface。
@@ -183,10 +192,21 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         return true
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (frameThread == null) {
+            val thread = HandlerThread("OpenHC-DockFrame").apply { start() }
+            frameThread = thread
+            frameHandler = Handler(thread.looper)
+        }
+    }
+
     override fun onDetachedFromWindow() {
         deliver(touchMapper.cancel())
-        frameHandler.removeCallbacksAndMessages(null)
-        frameThread.quitSafely()
+        frameHandler?.removeCallbacksAndMessages(null)
+        frameThread?.quitSafely()
+        frameHandler = null
+        frameThread = null
         super.onDetachedFromWindow()
     }
 
@@ -265,6 +285,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         private var surfaceTexture: android.graphics.SurfaceTexture? = null
         private var glSurface: Surface? = null
         private var hasFrame = false
+        private var cachedViewport: VideoViewport? = null
         private val stMatrix = FloatArray(16)
         private val vertices: FloatBuffer = ByteBuffer.allocateDirect(VERTEX_BYTES).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
 
@@ -278,27 +299,36 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
-            program = buildProgram()
-            if (program != 0) {
-                aPosition = GLES20.glGetAttribLocation(program, "aPosition")
-                aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
-                uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
-                uAlpha = GLES20.glGetUniformLocation(program, "uAlpha")
-            }
-            val id = createExternalTexture()
-            val texture = android.graphics.SurfaceTexture(id).apply {
-                setOnFrameAvailableListener({ markFrameAvailable(); glView.requestRender() }, frameHandler)
-            }
-            val surface = Surface(texture)
+            val surface: Surface
             synchronized(lock) {
+                // 销毁状态只由主线程的 surfaceCreated / surfaceDestroyed 改；这里为 true 说明
+                // 这个 onSurfaceCreated 晚到了（GL 线程刚开始建就被销毁），不要建出没人收的资源。
+                if (destroyed) return
+                program = buildProgram()
+                if (program != 0) {
+                    aPosition = GLES20.glGetAttribLocation(program, "aPosition")
+                    aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
+                    uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
+                    uAlpha = GLES20.glGetUniformLocation(program, "uAlpha")
+                }
+                val id = createExternalTexture()
+                val texture = android.graphics.SurfaceTexture(id).apply {
+                    setOnFrameAvailableListener({ markFrameAvailable(); glView.requestRender() }, frameHandler ?: mainHandler)
+                }
+                surface = Surface(texture)
                 textureId = id
                 surfaceTexture = texture
                 glSurface = surface
                 hasFrame = false
                 frameAvailable = false
-                destroyed = false
+                cachedViewport = null
             }
             onGlSurfaceReady(surface)
+        }
+
+        /** 主线程在新的 Surface 创建时调用：重新允许 GL 线程建纹理（见 [beginDestroy]）。 */
+        fun beginCreate() {
+            synchronized(lock) { destroyed = false }
         }
 
         /**
@@ -343,15 +373,19 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 val vw = videoWidth
                 val vh = videoHeight
                 if (vw <= 0 || vh <= 0) return
-                val viewport = VideoViewport(
+                val crop = dockCropFraction
+                val viewport = cachedViewport?.takeIf {
+                    it.viewWidth == viewWidth && it.viewHeight == viewHeight &&
+                        it.videoWidth == vw && it.videoHeight == vh && it.cropLeftFraction == crop
+                } ?: VideoViewport(
                     viewWidth,
                     viewHeight,
                     vw,
                     vh,
-                    cropLeftFraction = dockCropFraction,
+                    cropLeftFraction = crop,
                     stretch = false,
                     dockOverlay = true,
-                )
+                ).also { cachedViewport = it }
                 GLES20.glUseProgram(program)
                 GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, stMatrix, 0)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)

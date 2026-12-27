@@ -251,7 +251,7 @@ class FloatingProjectionService : Service() {
         applyRect(p)
         // 框变了：页面按新视图尺寸重新等比摆放，Dock 浮层状态保持一致。
         val ui = wirelessState?.takeIf { it.phase == WirelessPhase.PROJECTING }?.projection
-        if (ui != null) syncProjectionToCanvas(ui)
+        if (ui != null) syncProjectionToCanvas()
         syncCanvasSpec()
     }
 
@@ -348,7 +348,7 @@ class FloatingProjectionService : Service() {
             bindDecoder(decoder)
         }
         updateVideoSize(ui.videoWidth, ui.videoHeight)
-        if (!canvasSwitching) syncProjectionToCanvas(ui)
+        if (!canvasSwitching) syncProjectionToCanvas()
         val newWirelessVideo = canvasSwitching &&
             ui.videoWidth > 0 && ui.videoHeight > 0 && ui.attempt > switchingFromAttempt
         if (newWirelessVideo) {
@@ -364,7 +364,7 @@ class FloatingProjectionService : Service() {
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
                 waitingText?.text = getString(R.string.floating_waiting)
-                syncProjectionToCanvas(ui)
+                syncProjectionToCanvas()
             } else if (switchingSpec != FloatingCanvas.current && FloatingCanvas.current != null && canvasSwitchRetries < MAX_CANVAS_SWITCH_RETRIES) {
                 // 重连途中画布又变了（例如又收到新的 showmap）：按最新画布再重连一次，最多重试一次。
                 canvasSwitchRetries++
@@ -384,7 +384,7 @@ class FloatingProjectionService : Service() {
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
                 waitingText?.text = getString(R.string.floating_waiting)
-                syncProjectionToCanvas(ui)
+                syncProjectionToCanvas()
             }
         }
         val showWaiting = !ui.firstFrame || canvasSwitching
@@ -396,7 +396,7 @@ class FloatingProjectionService : Service() {
      * 把当前 Dock 状态同步到画面：只显示/隐藏 Dock 浮层，页面不裁剪、不拉伸，也不重连；
      * 重连期间先保留旧画面显示，等新视频到了再切。
      */
-    private fun syncProjectionToCanvas(ui: ConnectionUiState) {
+    private fun syncProjectionToCanvas() {
         val view = projectionView ?: return
         if (canvasSwitching) return
         view.showDock = !dockHidden
@@ -456,7 +456,7 @@ class FloatingProjectionService : Service() {
         val currentVideo = wstate.projection
         if (FloatingCanvas.current == want) {
             // 基准画布没变（例如重复 showmap 或窗内切过 Dock）：保持画布不变，只刷新本地显示。
-            if (!canvasSwitching && wstate.phase == WirelessPhase.PROJECTING) syncProjectionToCanvas(currentVideo)
+            if (!canvasSwitching && wstate.phase == WirelessPhase.PROJECTING) syncProjectionToCanvas()
             return
         }
         if (wstate.phase == WirelessPhase.PROJECTING &&
@@ -479,7 +479,7 @@ class FloatingProjectionService : Service() {
                 waitingText?.text = getString(R.string.floating_waiting)
             }
             // 视频尺寸可能刚更新过，复用旧视频也立刻按当前 Dock 状态刷新浮层显隐，不能等下一次状态变化。
-            syncProjectionToCanvas(currentVideo)
+            syncProjectionToCanvas()
             return
         }
         Log.i(
