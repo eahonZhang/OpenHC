@@ -55,8 +55,10 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_FULL_SCREEN, value) }
 
     /**
-     * 投屏时隐藏 HiCar 左侧 Dock 栏：裁掉画面最左边那一截并拉伸剩下的画面（投屏页左侧按钮切换）。
-     * 只影响显示，不改手机画面和解码分辨率；默认关。
+     * 投屏时是否隐藏 HiCar 左侧 Dock 栏（投屏页/悬浮窗左侧按钮切换）。
+     * 全屏投屏页：裁掉画面最左边那一截并拉伸剩下的画面；
+     * 悬浮窗：页面始终是裁掉 Dock 后的内容、不裁剪不拉伸，Dock 只作为半透明浮层显隐。
+     * 只影响显示，不改手机画面和解码分辨率；默认关（显示 Dock）。
      */
     var hideDock: Boolean
         get() = prefs.getBoolean(KEY_HIDE_DOCK, false)

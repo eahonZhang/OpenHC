@@ -100,14 +100,63 @@ class VideoViewportTest {
     }
 
     @Test
-    fun stretchFullFrameFillsViewWithoutCrop() {
-        // 悬浮窗基准画布按收起 Dock 算（画布比框宽）时临时展开 Dock：整幅拉伸铺满框，不裁切。
+    fun stretchFillsViewWithoutCrop() {
+        // stretch=true 时整幅拉伸铺满视图，不裁切（全屏页隐藏 Dock 后的拉伸也走这条路径）。
         val vp = VideoViewport(1592, 1080, 1766, 1080, stretch = true)
         assertEquals(listOf(0, 0, 1592, 1080), listOf(vp.left, vp.top, vp.width, vp.height))
         assertEquals(0, vp.videoX(0f))
         assertEquals(1765, vp.videoX(1591.99f))
         assertEquals(0, vp.videoY(0f))
         assertEquals(1079, vp.videoY(1079.99f))
+    }
+
+    @Test
+    fun dockOverlaySitsOverContentLeftEdgeAndMapsTouches() {
+        // 悬浮窗：页面取裁掉左侧 Dock 的内容等比显示；Dock 改成浮层叠在页面左边缘。
+        val vp = VideoViewport(
+            1341,
+            909,
+            1766,
+            1080,
+            cropLeftFraction = 174f / 1766f,
+            stretch = false,
+            dockOverlay = true,
+        )
+        assertEquals(174, vp.sourceLeft)
+        assertEquals(0, vp.left)
+        assertEquals(1340, vp.width, "内容 1592x1080 等比放进 1341x909，宽度取整 1340")
+        assertEquals(909, vp.height)
+        assertEquals(174f / 1592f * vp.width, vp.dockOverlayWidth, 0.01f)
+
+        // 浮层里：按 Dock 原始列换算（0 起）。
+        assertEquals(0, vp.videoX(0f))
+        assertEquals(87, vp.videoX(vp.dockOverlayWidth / 2f))
+        assertEquals(173, vp.videoX(vp.dockOverlayWidth - 0.01f))
+
+        // 浮层右边：回到内容列（内容本身从 sourceLeft 开始，浮层盖住的就是内容最左这一截）。
+        assertEquals((vp.sourceLeft * 2).toDouble(), vp.videoX(vp.dockOverlayWidth + 1f).toDouble(), 1.0)
+        assertEquals(1765, vp.videoX(vp.width - 0.01f))
+    }
+
+    @Test
+    fun dockOverlayHiddenKeepsOldContentMapping() {
+        // 不显示浮层时和普通裁掉 Dock 的页面完全一样，没有浮层宽度。
+        val shown = VideoViewport(1341, 909, 1766, 1080, cropLeftFraction = 174f / 1766f, dockOverlay = true)
+        val hidden = VideoViewport(1341, 909, 1766, 1080, cropLeftFraction = 174f / 1766f, dockOverlay = false)
+        assertEquals(0f, hidden.dockOverlayWidth)
+        assertEquals(174, hidden.videoX(0f))
+        assertEquals(shown.left, hidden.left)
+        assertEquals(shown.top, hidden.top)
+        assertEquals(shown.width, hidden.width)
+        assertEquals(shown.height, hidden.height)
+        assertEquals(shown.videoX(shown.width - 0.01f), hidden.videoX(hidden.width - 0.01f))
+    }
+
+    @Test
+    fun dockOverlayWithNoDockHasZeroWidth() {
+        val vp = VideoViewport(1341, 909, 1766, 1080, dockOverlay = true)
+        assertEquals(0f, vp.dockOverlayWidth)
+        assertEquals(0, vp.videoX(0f))
     }
 
     @Test
