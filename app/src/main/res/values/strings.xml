@@ -69,6 +69,10 @@
     <string name="settings_ui_scale">界面大小</string>
     <string name="settings_ui_scale_default">标准</string>
     <string name="settings_ui_scale_hint">只改投屏画面里手机界面的大小，清晰度、流畅度不变。75% 和 65% 还没在车上试过，排版乱了就调回来。下次连接生效。</string>
+    <string name="settings_dock_overlay_transparency">悬浮窗左侧栏透明度</string>
+    <string name="settings_dock_overlay_transparency_summary">悬浮窗左侧栏叠在页面上的透明程度，越高越能透出页面</string>
+    <string name="settings_dock_overlay_transparency_hint">只影响悬浮窗里的左侧栏浮层，全屏投屏页不变；改完下次打开悬浮窗生效，不用重新连接。</string>
+    <string name="settings_dock_overlay_transparency_value">%1$d%%</string>
     <string name="settings_bt">车机蓝牙地址</string>
     <string name="settings_bt_current_property">当前使用：%1$s（读自车机系统）</string>
     <string name="settings_bt_current_manual">当前使用：%1$s（手动填写）</string>

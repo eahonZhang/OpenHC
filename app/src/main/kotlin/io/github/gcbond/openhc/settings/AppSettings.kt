@@ -4,6 +4,14 @@ import android.content.Context
 import androidx.core.content.edit
 import io.github.gcbond.openhc.connection.DisplayPlan
 
+/** 悬浮窗左侧 Dock 浮层透明度的取值范围（百分比，0 不透明，越大越透）。 */
+internal object DockOverlayOpacity {
+    /** 最透明只到 80%：再高左边栏就几乎看不见轮廓了，触摸区还在但不好找。 */
+    const val MAX_PERCENT = 80
+    const val STEP_PERCENT = 5
+    const val DEFAULT_PERCENT = 25
+}
+
 /**
  * 应用设置（SharedPreferences）。连接相关的几项在下一次连接开始时读。任意线程可读写。
  */
@@ -64,6 +72,17 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_HIDE_DOCK, false)
         set(value) = prefs.edit { putBoolean(KEY_HIDE_DOCK, value) }
 
+    /**
+     * 悬浮窗左侧 Dock 浮层的透明度（百分比）：0 不透明，越大越能透出下面的页面。
+     * 只影响悬浮窗里的 Dock 浮层（全屏投屏页不变），下次打开悬浮窗时读取；默认 25（不透明 75%）。
+     */
+    var dockOverlayTransparency: Int
+        get() = prefs.getInt(KEY_DOCK_OVERLAY_TRANSPARENCY, DockOverlayOpacity.DEFAULT_PERCENT)
+            .coerceIn(0, DockOverlayOpacity.MAX_PERCENT)
+        set(value) = prefs.edit {
+            putInt(KEY_DOCK_OVERLAY_TRANSPARENCY, value.coerceIn(0, DockOverlayOpacity.MAX_PERCENT))
+        }
+
     /** 界面用深色（默认）还是浅色：页面顶上的太阳 / 月亮切换。 */
     var darkTheme: Boolean
         get() = prefs.getBoolean(KEY_DARK_THEME, true)
@@ -83,6 +102,7 @@ class AppSettings(context: Context) {
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_DARK_THEME = "dark_theme"
         const val KEY_HIDE_DOCK = "hide_dock"
+        const val KEY_DOCK_OVERLAY_TRANSPARENCY = "dock_overlay_transparency"
         const val KEY_USB_BT_NAME = "usb_bluetooth_name"
         const val KEY_USB_BT_DISCOVERABLE = "usb_bluetooth_discoverable"
     }

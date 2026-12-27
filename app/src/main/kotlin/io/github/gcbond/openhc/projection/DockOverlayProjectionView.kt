@@ -107,6 +107,10 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     @Volatile
     private var dockCropFraction = 0f
 
+    /** Dock 浮层的不透明度（0 全透明，1 不透明），构造时按设置里的透明度换算（设置改动下次打开悬浮窗生效）。 */
+    @Volatile
+    private var dockOverlayAlpha = 1f - AppSettings(context).dockOverlayTransparency / 100f
+
     init {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
@@ -402,8 +406,9 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                     1f,
                     1f,
                 )
-                // 浮层：左侧 Dock 那一截，用同一个缩放比例叠在页面左边缘，半透明。
-                if (showDock && viewport.sourceLeft > 0 && viewport.dockOverlayWidth > 0f) {
+                // 浮层：左侧 Dock 那一截，用同一个缩放比例叠在页面左边缘，半透明（透明度读设置）。
+                val overlayAlpha = dockOverlayAlpha
+                if (showDock && overlayAlpha > 0f && viewport.sourceLeft > 0 && viewport.dockOverlayWidth > 0f) {
                     GLES20.glEnable(GLES20.GL_BLEND)
                     GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                     drawQuad(
@@ -413,7 +418,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                         viewport.height.toFloat(),
                         0f,
                         dockFraction,
-                        DOCK_OVERLAY_ALPHA,
+                        overlayAlpha,
                     )
                     GLES20.glDisable(GLES20.GL_BLEND)
                 }
@@ -508,9 +513,6 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
         /** 按下点在画面外、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
-
-        /** Dock 浮层不透明度（0 全透明，1 不透明）；越大越盖住内容，越小越透。 */
-        const val DOCK_OVERLAY_ALPHA = 0.75f
 
         const val VERTEX_STRIDE_BYTES = 4 * 4
         const val VERTEX_BYTES = 4 * VERTEX_STRIDE_BYTES

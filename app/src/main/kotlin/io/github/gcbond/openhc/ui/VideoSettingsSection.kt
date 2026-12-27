@@ -12,10 +12,13 @@ import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.DisplayPlan
 import io.github.gcbond.openhc.connection.ScreenSpec
 import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.settings.DockOverlayOpacity
+import kotlin.math.roundToInt
 
 /**
- * 设置页「画面」一组：帧率、界面大小、清晰度、全屏显示。分辨率不给选，一律按屏幕实际尺寸。改动在下次连接时生效。
- * 新的画面设置做成一行（[ChoiceRow] / [SwitchRow]）放进这一组。
+ * 设置页「画面」一组：帧率、界面大小、清晰度、全屏显示、悬浮窗左侧栏透明度。分辨率不给选，一律按屏幕实际尺寸。
+ * 除悬浮窗左侧栏透明度（下次打开悬浮窗生效）外，改动在下次连接时生效。
+ * 新的画面设置做成一行（[ChoiceRow] / [SwitchRow] / [SliderRow]）放进这一组。
  */
 @Composable
 internal fun PictureSettingsSection(settings: AppSettings, screen: ScreenSpec) {
@@ -24,6 +27,7 @@ internal fun PictureSettingsSection(settings: AppSettings, screen: ScreenSpec) {
         UiScaleSetting(settings)
         ClaritySettingsSection()
         FullScreenSetting(settings)
+        DockOverlayTransparencySetting(settings)
     }
 }
 
@@ -63,6 +67,31 @@ internal fun UiScaleSetting(settings: AppSettings) {
     ) { index ->
         percent = values[index]
         settings.uiScalePercent = values[index]
+    }
+}
+
+/**
+ * 悬浮窗左侧栏（Dock）透明度的进度条：0% 不透明，越大越能透出下面的页面。
+ * 只影响悬浮窗里的 Dock 浮层，不重连，下次打开悬浮窗生效。
+ */
+@Composable
+internal fun DockOverlayTransparencySetting(settings: AppSettings) {
+    var percent by remember { mutableIntStateOf(settings.dockOverlayTransparency) }
+    val segments = DockOverlayOpacity.MAX_PERCENT / DockOverlayOpacity.STEP_PERCENT
+    SliderRow(
+        title = stringResource(R.string.settings_dock_overlay_transparency),
+        summary = stringResource(R.string.settings_dock_overlay_transparency_summary),
+        description = stringResource(R.string.settings_dock_overlay_transparency_hint),
+        valueText = stringResource(R.string.settings_dock_overlay_transparency_value, percent),
+        progress = percent.toFloat() / DockOverlayOpacity.MAX_PERCENT,
+        steps = segments - 1,
+    ) { fraction ->
+        val snapped = (fraction * DockOverlayOpacity.MAX_PERCENT).roundToInt()
+            .coerceIn(0, DockOverlayOpacity.MAX_PERCENT)
+        if (snapped != percent) {
+            percent = snapped
+            settings.dockOverlayTransparency = snapped
+        }
     }
 }
 

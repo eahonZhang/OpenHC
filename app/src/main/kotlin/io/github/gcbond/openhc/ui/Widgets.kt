@@ -38,6 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -706,6 +708,54 @@ internal fun ValueRow(
         if (showChevron) {
             Icon(Glyphs.Chevron, contentDescription = null, tint = Palette.Muted, modifier = Modifier.padding(start = 6.dp).size(20.dp))
         }
+    }
+}
+
+/**
+ * 组里的一行进度条：[名称 / 一句话 / 当前值] 加下面一条可拖动的横向进度条。
+ * [progress] 是 0..1 的位置，[steps] 是中间档位数（0 表示连续）；[valueText] 显示在右侧（如「25%」）。
+ */
+@Composable
+internal fun SliderRow(
+    title: String,
+    progress: Float,
+    valueText: String,
+    description: String? = null,
+    summary: String? = null,
+    steps: Int = 0,
+    onProgressChange: (Float) -> Unit,
+) {
+    val compact = LocalCompact.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .groupDivider()
+            .rowPadding(compact),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RowHeader(title, description, Modifier.weight(1f), summary)
+            Spacer(Modifier.width(16.dp))
+            Text(
+                valueText,
+                style = UiType.option(compact).copy(fontWeight = FontWeight.Medium),
+                color = Palette.Text,
+                maxLines = 1,
+            )
+        }
+        Slider(
+            value = progress.coerceIn(0f, 1f),
+            onValueChange = onProgressChange,
+            valueRange = 0f..1f,
+            steps = steps,
+            modifier = Modifier.fillMaxWidth().padding(top = if (compact) 2.dp else 6.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = Palette.On,
+                activeTrackColor = Palette.On,
+                inactiveTrackColor = Palette.SwitchOff,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+        )
     }
 }
 
