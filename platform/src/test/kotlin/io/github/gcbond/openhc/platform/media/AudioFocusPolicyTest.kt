@@ -364,6 +364,67 @@ class AudioFocusPolicyTest {
         assertEquals(emptyList(), policy.onTick(5_500), "被拒的申请已经放掉，不再重复放弃")
     }
 
+    /** 通话中系统真的永久拿走焦点（例如车机原生蓝牙电话或收音机长期占用）：只放掉申请，通话不能静音。 */
+    @Test
+    fun aPermanentLossDoesNotMuteTheCall() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        policy.granted(policy.callStateChanged(AudioFocusPolicy.CallPhase.RINGING, 1_000), 1_000)
+        assertEquals(
+            listOf<Command>(Command.Abandon(call)),
+            policy.focusChanged(call, Change.LOSS, 1_800),
+            "长期失去焦点也不该静音通话",
+        )
+        assertEquals(
+            listOf(Command.Request(call, Gain.TRANSIENT)),
+            policy.callStateChanged(AudioFocusPolicy.CallPhase.ACTIVE, 5_000),
+            "从来电变通话中且焦点已被抢走：重新申请一次",
+        )
+        assertEquals(emptyList(), policy.requestResult(call, Result.GRANTED, 5_000))
+        assertEquals(
+            listOf(Command.Volume(media, Level.NORMAL), Command.Abandon(call)),
+            policy.callStateChanged(AudioFocusPolicy.CallPhase.IDLE, 90_000),
+        )
+    }
+
+    /** 铃声焦点被长期拿走：同样只放弃申请，不静音铃声。 */
+    @Test
+    fun aPermanentLossDoesNotMuteTheRingtone() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        policy.granted(policy.soundStarted(AudioUsage.RINGTONE, 0), 0)
+        assertEquals(
+            listOf<Command>(Command.Abandon(AudioUsage.RINGTONE)),
+            policy.focusChanged(AudioUsage.RINGTONE, Change.LOSS, 100),
+            "长期失去焦点也不该静音铃声",
+        )
+    }
+
+    /** 通话焦点排队等系统给（要等）：等的时候通话也不能静音，系统给了照常接着通。 */
+    @Test
+    fun aDelayedCallFocusDoesNotMuteTheCall() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        assertEquals(
+            listOf(Command.Request(call, Gain.TRANSIENT), Command.Volume(media, Level.MUTED)),
+            policy.callStateChanged(AudioFocusPolicy.CallPhase.RINGING, 1_000),
+        )
+        assertEquals(emptyList(), policy.requestResult(call, Result.DELAYED, 1_000), "排队等焦点时不静音通话")
+        assertEquals(emptyList(), policy.focusChanged(call, Change.GAIN, 2_000), "系统给了焦点照常出声")
+        policy.callStateChanged(AudioFocusPolicy.CallPhase.ACTIVE, 5_000)
+        assertEquals(
+            listOf(Command.Volume(media, Level.NORMAL), Command.Abandon(call)),
+            policy.callStateChanged(AudioFocusPolicy.CallPhase.IDLE, 90_000),
+        )
+    }
+
+    /** 铃声焦点排队等系统给（要等）：铃声不静音。 */
+    @Test
+    fun aDelayedRingtoneFocusDoesNotMuteTheRingtone() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        assertEquals(listOf(Command.Request(AudioUsage.RINGTONE, Gain.TRANSIENT)), policy.soundStarted(AudioUsage.RINGTONE, 0))
+        assertEquals(emptyList(), policy.requestResult(AudioUsage.RINGTONE, Result.DELAYED, 0), "排队等焦点时不静音铃声")
+        policy.soundStopped(AudioUsage.RINGTONE, 5_000)
+        assertEquals(listOf(Command.Abandon(AudioUsage.RINGTONE)), policy.onTick(5_500))
+    }
+
     /** 反过来：铃声先出声、来电状态后到，铃声不能被通话的申请静音。 */
     @Test
     fun theCallStateAfterTheRingtoneDoesNotMuteTheRingtone() {
