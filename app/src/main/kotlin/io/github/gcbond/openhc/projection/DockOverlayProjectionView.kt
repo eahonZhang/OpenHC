@@ -308,7 +308,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 还没有快照、且解码器正停在占位 Surface 上时，取占位最后一帧盖上；已有快照或取不到时返回 false。 */
     private fun tryShowPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
         if (snapshotActive) return true
-        val snapshot = decoder.takePlaceholderSnapshot() ?: return false
+        // 走到这里说明视图上没显示快照（snapshotBitmap 已在撤快照时清空），上一次的位图可以复用。
+        val snapshot = decoder.takePlaceholderSnapshot(reusePrevious = true) ?: return false
         snapshotFill = snapshotFillRequest
         showSnapshot(snapshot)
         return true

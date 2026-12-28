@@ -436,8 +436,11 @@ class VideoDecoder @JvmOverloads constructor(
      * 切回投屏前调用：输出还在占位 Surface 上时，把占位解出来的最后一帧抓成位图，给视图先顶上，
      * 免得等重放（或者等手机新帧）的那段时间黑屏。任意线程；没有可用帧时返回 null（不在占位输出、
      * 占位退回了私有格式、还没出过帧、抓帧失败）。
+     *
+     * [reusePrevious] 为 true 表示调用方已经不再显示上一次返回的位图，本次直接覆盖那一张（省掉一次约 8MB 的
+     * 分配）；同一时间只能有一个调用方用它，默认每次给新的位图。
      */
-    fun takePlaceholderSnapshot(): Bitmap? {
+    fun takePlaceholderSnapshot(reusePrevious: Boolean = false): Bitmap? {
         // 锁里只取抓帧器引用：抓帧要等 GL 线程最多 2 秒，拿锁等会连带卡住解码线程和主线程。
         val grabber = lock.withLock {
             if (closed || !outputOnPlaceholder) return null
@@ -445,7 +448,7 @@ class VideoDecoder @JvmOverloads constructor(
         }
         val start = SystemClock.elapsedRealtime()
         val bitmap = try {
-            grabber.takeSnapshot() ?: return null
+            grabber.takeSnapshot(reusePrevious) ?: return null
         } catch (e: RuntimeException) {
             Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
             return null

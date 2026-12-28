@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
  *
  * 线程：构造时起一个自己的 HandlerThread（带 EGL 上下文，一直 current）。SurfaceTexture 的帧回调、
  * updateTexImage 和抓帧都在这条线程上串行执行；[takeSnapshot] 同步等结果（任意线程），失败或超时返回 null。
+ * FBO、抓帧纹理、读回缓冲和位图都跨次复用，避免每取一次快照临时分配约 15MB。
  * 用完调 [release] 释放 Surface、SurfaceTexture 和 EGL 资源。
  */
 internal class PlaceholderGrabber(private val width: Int, private val height: Int) {
@@ -63,6 +64,13 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
     private var surfaceTexture: SurfaceTexture? = null
     private var placeholderSurface: Surface? = null
     private var hasFrame = false
+
+    // 抓帧资源跨次复用：FBO、离屏纹理、读回用的 direct buffer 和（调用方允许时）上一次的位图，
+    // 避免每取一次快照就临时分配约 15MB。
+    private var fboName = 0
+    private var fboTextureName = 0
+    private var pixelBuffer: ByteBuffer? = null
+    private var cachedBitmap: Bitmap? = null
 
     val surface: Surface
         get() = placeholderSurface ?: throw IllegalStateException("占位 Surface 还没就绪")
@@ -219,15 +227,19 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         }
     }
 
-    /** 把当前纹理画到 FBO 再读成位图；还没收到过帧、或者不在 GL 状态时返回 null。 */
-    fun takeSnapshot(): Bitmap? {
+    /**
+     * 把当前纹理画到 FBO 再读成位图；还没收到过帧、或者不在 GL 状态时返回 null。
+     * [reusePrevious] 为 true 时直接覆盖上一次返回的位图（调用方要保证那一张已经不再使用，且同一时间只有
+     * 一个调用方），省掉一次约 8MB 的位图分配。
+     */
+    fun takeSnapshot(reusePrevious: Boolean = false): Bitmap? {
         if (closed) return null
         var bitmap: Bitmap? = null
         var failure: Throwable? = null
         val latch = CountDownLatch(1)
         val posted = handler.post {
             try {
-                bitmap = renderSnapshot()
+                bitmap = renderSnapshot(reusePrevious)
             } catch (t: Throwable) {
                 failure = t
             } finally {
@@ -243,19 +255,20 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         return bitmap
     }
 
-    private fun renderSnapshot(): Bitmap? {
-        if (!hasFrame) return null
-        val st = surfaceTexture ?: return null
-        if (!glReady || width <= 0 || height <= 0) return null
-        val matrix = FloatArray(16)
-        st.getTransformMatrix(matrix)
-        val fboNames = IntArray(1)
-        val texNames = IntArray(1)
-        try {
-            GLES20.glGenFramebuffers(1, fboNames, 0)
-            GLES20.glGenTextures(1, texNames, 0)
-            if (fboNames[0] == 0 || texNames[0] == 0) throw IllegalStateException("建不了 FBO")
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texNames[0])
+    /** 第一次抓帧时建好 FBO、离屏纹理和读回缓冲；尺寸固定，之后一直复用。 */
+    private fun ensureRenderTarget() {
+        if (fboName == 0) {
+            val names = IntArray(1)
+            GLES20.glGenFramebuffers(1, names, 0)
+            if (names[0] == 0) throw IllegalStateException("建不了 FBO")
+            fboName = names[0]
+        }
+        if (fboTextureName == 0) {
+            val names = IntArray(1)
+            GLES20.glGenTextures(1, names, 0)
+            if (names[0] == 0) throw IllegalStateException("建不了 FBO 纹理")
+            fboTextureName = names[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTextureName)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -264,15 +277,36 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
                 GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
                 GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
             )
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboNames[0])
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboName)
             GLES20.glFramebufferTexture2D(
                 GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, texNames[0], 0,
+                GLES20.GL_TEXTURE_2D, fboTextureName, 0,
             )
             val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
             if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                // 清掉半成品，下次重新建。
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glDeleteTextures(1, intArrayOf(fboTextureName), 0)
+                GLES20.glDeleteFramebuffers(1, intArrayOf(fboName), 0)
+                fboTextureName = 0
+                fboName = 0
                 throw IllegalStateException("FBO 不完整：${Integer.toHexString(status)}")
             }
+        }
+        if (pixelBuffer == null) {
+            pixelBuffer = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+        }
+    }
+
+    private fun renderSnapshot(reusePrevious: Boolean): Bitmap? {
+        if (!hasFrame) return null
+        val st = surfaceTexture ?: return null
+        if (!glReady || width <= 0 || height <= 0) return null
+        val matrix = FloatArray(16)
+        st.getTransformMatrix(matrix)
+        try {
+            ensureRenderTarget()
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboName)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -295,21 +329,25 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
             GLES20.glDisableVertexAttribArray(posLoc)
             GLES20.glDisableVertexAttribArray(texLoc)
             GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
-            val pixels = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+            val pixels = pixelBuffer ?: throw IllegalStateException("抓帧缓冲没建好")
+            pixels.position(0)
             GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
             val error = GLES20.glGetError()
             if (error != GLES20.GL_NO_ERROR) {
                 throw IllegalStateException("glReadPixels 出错：${Integer.toHexString(error)}")
             }
             pixels.position(0)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val cached = cachedBitmap
+            val bitmap = if (reusePrevious && cached != null && !cached.isRecycled) {
+                cached
+            } else {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { cachedBitmap = it }
+            }
             bitmap.copyPixelsFromBuffer(pixels)
             bitmap.setHasAlpha(false)
             return bitmap
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            if (fboNames[0] != 0) GLES20.glDeleteFramebuffers(1, fboNames, 0)
-            if (texNames[0] != 0) GLES20.glDeleteTextures(1, texNames, 0)
         }
     }
 
@@ -352,6 +390,14 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
                 GLES20.glDeleteTextures(1, intArrayOf(textureName), 0)
                 textureName = 0
             }
+            if (fboTextureName != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(fboTextureName), 0)
+                fboTextureName = 0
+            }
+            if (fboName != 0) {
+                GLES20.glDeleteFramebuffers(1, intArrayOf(fboName), 0)
+                fboName = 0
+            }
             if (program != 0) {
                 GLES20.glDeleteProgram(program)
                 program = 0
@@ -375,6 +421,10 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         eglDisplay = null
         glReady = false
         hasFrame = false
+        fboName = 0
+        fboTextureName = 0
+        pixelBuffer = null
+        cachedBitmap = null
     }
 
     private companion object {
