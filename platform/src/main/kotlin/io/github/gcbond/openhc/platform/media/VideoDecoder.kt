@@ -444,8 +444,8 @@ class VideoDecoder @JvmOverloads constructor(
      * 没有可抓的（不在占位输出、占位退回了私有格式、已关闭）立即返回 false，不回调。
      * 不持锁、不阻塞调用线程，主线程可以直接调。
      *
-     * [reusePrevious] 为 true 表示调用方已经不再显示上一次返回的位图，本次直接覆盖那一张（省掉一次约 8MB 的
-     * 分配）；同一时间只能有一个请求在途，默认每次给新的位图。
+     * [reusePrevious] 为 true 时由抓帧器用两张位图轮换复用：覆盖上上次返回的备用位图，最近一次交出去的位图
+     * 保持不变（视图渲染线程可能还在画它），省掉一次约 8MB 的分配；同一时间只能有一个请求在途，默认每次给新的位图。
      */
     fun takePlaceholderSnapshotAsync(reusePrevious: Boolean = false, callback: (Bitmap?) -> Unit): Boolean {
         // 锁里只取抓帧器引用：抓帧在抓帧线程上做，这里不等它，也不拖住主线程或解码线程。

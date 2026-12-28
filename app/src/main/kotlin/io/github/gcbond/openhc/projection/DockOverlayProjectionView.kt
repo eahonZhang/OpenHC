@@ -313,7 +313,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         if (snapshotGeneration.active) return false
         if (snapshotRequests.hasPending) return true
         val requestId = snapshotRequests.begin()
-        // 走到这里视图上没显示快照（snapshotBitmap 已在撤快照时清空），上一次的位图可以复用。
+        // 走到这里视图上没显示快照（snapshotBitmap 已在撤快照时清空），交给抓帧器双位图轮换复用备用位图，
+        // 最近一次交出去的位图不会被覆盖。
         val accepted = decoder.takePlaceholderSnapshotAsync(reusePrevious = true) { bitmap ->
             // 回调在抓帧线程，转主线程；requestId 过期（换了请求/取消）时会被忽略。
             mainHandler.post { onPlaceholderSnapshot(requestId, decoder, bitmap) }
