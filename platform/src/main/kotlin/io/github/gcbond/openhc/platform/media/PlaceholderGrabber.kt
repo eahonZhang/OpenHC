@@ -94,6 +94,9 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         }
         if (!posted || !latch.await(INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
             closed = true
+            // 初始化任务可能恰好在超时和置 closed 之间走完 `if (closed)` 检查：再排一个释放任务，
+            // 它在初始化任务之后、quitSafely 之前在同一线程执行；releaseGl 可重复调用，重复释放也安全。
+            if (posted) handler.post { releaseGl() }
             thread.quitSafely()
             throw IllegalStateException("占位 GL 线程初始化超时")
         }

@@ -1248,8 +1248,8 @@ class VideoDecoder @JvmOverloads constructor(
                         if (placeholderTemporary && placeholderWidth == width && placeholderHeight == height) {
                             // 预建失败就不再等换 GL 了，临时占位就当作正式占位；等占位按新尺寸重建或回到视图输出后再预建。
                             placeholderTemporary = false
-                        } else if (placeholderTemporary && sps != null && (sps.width != width || sps.height != height)) {
-                            // 预建期间分辨率变了：失败的还是旧尺寸，当前新尺寸的临时占位仍需要一颗 GL 占位来换掉。
+                        } else if (sps != null && (sps.width != width || sps.height != height)) {
+                            // 预建期间分辨率变了：失败的还是旧尺寸，按当前尺寸再备一颗（该不该建由调度自己判断）。
                             scheduleWarmPlaceholderLocked(sps.width, sps.height)
                         }
                     } else if (grabber != null && sps != null && (sps.width != width || sps.height != height)) {
