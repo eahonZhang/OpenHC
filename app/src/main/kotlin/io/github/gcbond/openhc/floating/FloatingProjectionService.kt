@@ -1,5 +1,6 @@
 package io.github.gcbond.openhc.floating
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
@@ -1059,7 +1060,11 @@ class FloatingProjectionService : Service() {
             NotificationManagerCompat.from(context).createNotificationChannel(channel)
         }
 
-        /** 没有悬浮窗权限时给一条可点击的通知（点了去系统设置授权），并弹 Toast，避免 showmap 静默失败。 */
+        /**
+         * 没有悬浮窗权限时给一条可点击的通知（点了去系统设置授权），并弹 Toast，避免 showmap 静默失败。
+         * app 清单已声明 POST_NOTIFICATIONS；没授予时 notify 抛的 SecurityException 由下面接住。
+         */
+        @SuppressLint("MissingPermission")
         private fun notifyMissingPermission(context: Context) {
             ensureChannel(context)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
