@@ -136,6 +136,13 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 快照是否正显示着，GL 线程据此决定要不要通知主线程撤。 */
     @Volatile
     private var snapshotActive = false
+
+    /**
+     * 快照代次：每次显示或撤掉快照加一。GL 线程画完新帧时记下当时那一代，主线程只撤同一代，
+     * 避免晚到的通知误撤期间刚换上的新快照。主线程写，GL 线程读。
+     */
+    @Volatile
+    private var snapshotGeneration = 0
     private val snapshotView = SnapshotView(context)
 
     init {
@@ -157,7 +164,12 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             mainHandler.post { attachDecoder(decoder, fillSnapshot) }
             return
         }
-        if (decoder === attachedDecoder) return
+        if (decoder === attachedDecoder) {
+            // 同一个解码器重复绑定：不重取快照，但填满裁剪的要求可能变了（例如刚进入画布重连过渡期），
+            // 记下新要求；已经有快照显示时就地换显示方式，不用等下次取帧。
+            if (decoder != null) applySnapshotFillRequest(fillSnapshot)
+            return
+        }
         val old = attachedDecoder
         attachedDecoder = decoder
         snapshotFillRequest = fillSnapshot
@@ -302,6 +314,16 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         return true
     }
 
+    /** 同一个解码器重新绑定时更新快照显示方式；已经有快照正显示着就立刻按新方式重画。主线程。 */
+    private fun applySnapshotFillRequest(fillSnapshot: Boolean) {
+        if (snapshotFillRequest == fillSnapshot) return
+        snapshotFillRequest = fillSnapshot
+        if (!snapshotActive || snapshotBitmap == null) return
+        snapshotFill = fillSnapshot
+        snapshotView.invalidate()
+        Log.i(TAG, "快照显示方式改为${if (fillSnapshot) "填满裁剪" else "等比"}（同一解码器重新绑定）")
+    }
+
     private fun showSnapshot(bitmap: Bitmap) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { showSnapshot(bitmap) }
@@ -314,6 +336,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             DeviceInfo.screen(context),
             AppSettings(context).uiScalePercent,
         )
+        snapshotGeneration++
         snapshotActive = true
         snapshotView.visibility = View.VISIBLE
         snapshotView.invalidate()
@@ -328,11 +351,22 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         }
         if (!snapshotActive) return
         snapshotActive = false
+        snapshotGeneration++
         snapshotFill = false
         snapshotBitmap = null
         snapshotCropFraction = 0f
         snapshotView.visibility = View.GONE
         Log.i(TAG, "撤掉快照（$reason）")
+    }
+
+    /** 撤掉 GL 线程画新帧时看到的那一代快照；期间已经换成新快照就不动。主线程。 */
+    private fun clearSnapshotIfCurrent(generation: Int, reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { clearSnapshotIfCurrent(generation, reason) }
+            return
+        }
+        if (!snapshotActive || snapshotGeneration != generation) return
+        clearSnapshot(reason)
     }
 
     /** GL 线程建好 SurfaceTexture/Surface：转到主线程交给解码器。 */
@@ -388,64 +422,28 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
         override fun onDraw(canvas: Canvas) {
             val bitmap = snapshotBitmap ?: return
-            val w = width
-            val h = height
             // 按快照自己那一帧的尺寸和裁剪算，不用视图当前的视频尺寸：画布重连时它会先变成 0 或换新尺寸。
-            val vw = bitmap.width
-            val vh = bitmap.height
-            if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return
-            val viewport = VideoViewport(
-                w,
-                h,
-                vw,
-                vh,
+            val placement = SnapshotLayout.place(
+                viewWidth = width,
+                viewHeight = height,
+                bitmapWidth = bitmap.width,
+                bitmapHeight = bitmap.height,
                 cropLeftFraction = snapshotCropFraction,
-                stretch = false,
-                dockOverlay = showDock,
-            )
-            val sourceLeft = viewport.sourceLeft
-            val sourceWidth = vw - sourceLeft
-            if (sourceWidth <= 0) return
-            val overlayAlpha = dockOverlayAlpha
-            if (snapshotFill) {
-                // 重连过渡期：旧画布比例和悬浮框不一致，等比放大到填满框、居中裁剪，不留黑边。
-                val scale = maxOf(w.toFloat() / sourceWidth, h.toFloat() / vh)
-                val drawnWidth = sourceWidth * scale
-                val drawnHeight = vh * scale
-                val left = (w - drawnWidth) / 2f
-                val top = (h - drawnHeight) / 2f
-                src.set(sourceLeft, 0, vw, vh)
-                dst.set(left, top, left + drawnWidth, top + drawnHeight)
-                paint.alpha = 255
-                canvas.drawBitmap(bitmap, src, dst, paint)
-                if (showDock && overlayAlpha > 0f && sourceLeft > 0) {
-                    src.set(0, 0, sourceLeft, vh)
-                    dst.set(0f, 0f, sourceLeft * scale, h.toFloat())
-                    paint.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
-                    canvas.drawBitmap(bitmap, src, dst, paint)
-                }
-                return
-            }
-            src.set(sourceLeft, 0, vw, vh)
-            dst.set(
-                viewport.left.toFloat(),
-                viewport.top.toFloat(),
-                viewport.right.toFloat(),
-                viewport.bottom.toFloat(),
-            )
+                showDock = showDock && dockOverlayAlpha > 0f,
+                fill = snapshotFill,
+            ) ?: return
             paint.alpha = 255
+            drawBox(canvas, bitmap, placement.contentSource, placement.contentDest)
+            val dockSource = placement.dockSource ?: return
+            val dockDest = placement.dockDest ?: return
+            paint.alpha = (dockOverlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+            drawBox(canvas, bitmap, dockSource, dockDest)
+        }
+
+        private fun drawBox(canvas: Canvas, bitmap: Bitmap, source: SnapshotLayout.Box, dest: SnapshotLayout.Box) {
+            src.set(source.left.toInt(), source.top.toInt(), source.right.toInt(), source.bottom.toInt())
+            dst.set(dest.left, dest.top, dest.right, dest.bottom)
             canvas.drawBitmap(bitmap, src, dst, paint)
-            if (showDock && overlayAlpha > 0f && sourceLeft > 0 && viewport.dockOverlayWidth > 0f) {
-                src.set(0, 0, sourceLeft, vh)
-                dst.set(
-                    viewport.left.toFloat(),
-                    viewport.top.toFloat(),
-                    viewport.left + viewport.dockOverlayWidth,
-                    viewport.bottom.toFloat(),
-                )
-                paint.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
-                canvas.drawBitmap(bitmap, src, dst, paint)
-            }
         }
     }
 
@@ -540,12 +538,14 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 GLES20.glViewport(0, 0, viewWidth, viewHeight)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 val fresh = frameAvailable.also { frameAvailable = false }
+                var drawnGeneration = -1
                 if (fresh) {
                     try {
                         texture.updateTexImage()
                         texture.getTransformMatrix(stMatrix)
                         hasFrame = true
-                        if (snapshotActive) mainHandler.post { clearSnapshot("新画面已上屏") }
+                        // 记下消费这一帧时快照是哪一代；此刻还不撤，等真正画到屏幕上再撤。
+                        if (snapshotActive) drawnGeneration = snapshotGeneration
                     } catch (e: RuntimeException) {
                         Log.w(TAG, "更新视频纹理失败：${e.message}")
                     }
@@ -598,6 +598,11 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                         overlayAlpha,
                     )
                     GLES20.glDisable(GLES20.GL_BLEND)
+                }
+                // 新帧真的画到屏幕上了才撤快照：上面因为着色器没建好、视频尺寸还是 0 提前返回时保留快照，免得又黑屏。
+                if (drawnGeneration >= 0) {
+                    val generation = drawnGeneration
+                    mainHandler.post { clearSnapshotIfCurrent(generation, "新画面已上屏") }
                 }
             }
         }
