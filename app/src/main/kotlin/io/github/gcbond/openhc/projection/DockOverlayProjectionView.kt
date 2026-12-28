@@ -135,16 +135,12 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 等异步快照回调的最长等待；超时就不再等，直接绑定画面。主线程用。 */
     private var snapshotDeadline: Runnable? = null
 
-    /** 快照是否正显示着，GL 线程据此决定要不要通知主线程撤。 */
-    @Volatile
-    private var snapshotActive = false
-
     /**
-     * 快照代次：每次显示或撤掉快照加一。GL 线程画新帧时记下当时那一代，主线程只撤同一代，
-     * 避免晚到的通知误撤期间刚换上的新快照。主线程写，GL 线程读。
+     * 快照的显示代次：单个 volatile 值同时表示有没有快照（0=没有）和是哪一代。显示时分配新代次，
+     * 撤掉时清零；GL 线程画新帧时一次读出当前代次并记下，主线程只撤同一代，既不会像分开读写
+     * 「代次 / 是否显示」那样读到不一致的状态，也不会误撤期间刚换上的新快照。
      */
-    @Volatile
-    private var snapshotGeneration = 0
+    private val snapshotGeneration = SnapshotGeneration()
     private val snapshotView = SnapshotView(context)
 
     init {
@@ -314,7 +310,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
      * 主线程调用。
      */
     private fun requestPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
-        if (snapshotActive) return false
+        if (snapshotGeneration.active) return false
         if (snapshotRequests.hasPending) return true
         val requestId = snapshotRequests.begin()
         // 走到这里视图上没显示快照（snapshotBitmap 已在撤快照时清空），上一次的位图可以复用。
@@ -335,7 +331,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         if (!snapshotRequests.complete(requestId)) return
         cancelSnapshotDeadline()
         if (attachedDecoder !== decoder) return
-        if (bitmap != null && !snapshotActive) showSnapshot(bitmap)
+        if (bitmap != null && !snapshotGeneration.active) showSnapshot(bitmap)
         bindCurrentSurface(decoder)
     }
 
@@ -398,10 +394,10 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             DeviceInfo.screen(context),
             AppSettings(context).uiScalePercent,
         )
-        snapshotGeneration++
-        snapshotActive = true
         snapshotView.visibility = View.VISIBLE
         snapshotView.invalidate()
+        // 内容都摆好后再一次性置为「显示着」：只写这一个 volatile，GL 线程不会看到半套状态。
+        snapshotGeneration.show()
         val how = if (fill) "（画布重连中，填满裁剪显示）" else ""
         Log.i(TAG, "切回前先顶上占位最后一帧快照：${bitmap.width}x${bitmap.height}$how")
     }
@@ -416,23 +412,26 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             cancelSnapshotDeadline()
         }
         snapshotFill.clear(resetFill)
-        if (!snapshotActive) return
-        snapshotActive = false
-        snapshotGeneration++
+        if (!snapshotGeneration.active) return
+        snapshotGeneration.clear()
         snapshotBitmap = null
         snapshotCropFraction = 0f
         snapshotView.visibility = View.GONE
         Log.i(TAG, "撤掉快照（$reason）")
     }
 
-    /** 撤掉 GL 线程画新帧时看到的那一代快照；期间已经换成新快照就不动。主线程。 */
+    /**
+     * 撤掉 GL 线程画新帧时看到的那一代快照；期间已经撤掉或换成新快照就不动。主线程。
+     * 新画面先上屏不重置填满要求：画布重连过渡期可能还没结束（结束由 [endSnapshotFillTransition] 复位），
+     * 若在这里清掉，期间再取的快照会等比显示而露出黑边。
+     */
     private fun clearSnapshotIfCurrent(generation: Int, reason: String) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { clearSnapshotIfCurrent(generation, reason) }
             return
         }
-        if (!snapshotActive || snapshotGeneration != generation) return
-        clearSnapshot(reason)
+        if (!snapshotGeneration.isCurrent(generation)) return
+        clearSnapshot(reason, resetFill = false)
     }
 
     /** GL 线程建好 SurfaceTexture/Surface：转到主线程交给解码器。 */
@@ -614,7 +613,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                         hasFrame = true
                         // 记下消费这一帧时快照是哪一代；此刻还不撤，等这一帧真正画完再撤。
                         // 下面如果因为着色器/视频尺寸没就绪提前返回，代次会留着，下次画完再撤。
-                        frameGate.onFrameConsumed(snapshotGeneration, snapshotActive)
+                        frameGate.onFrameConsumed(snapshotGeneration.current)
                     } catch (e: RuntimeException) {
                         Log.w(TAG, "更新视频纹理失败：${e.message}")
                     }

@@ -34,6 +34,38 @@ internal class SnapshotRequestTracker {
 }
 
 /**
+ * 快照的显示代次（主线程写，GL 线程读）：单个 volatile 值同时表示「有没有快照」和「是哪一代」，
+ * 0 表示没有快照。显示时取一个从未用过的新代次，撤掉时清零；GL 线程只读这一个值，不会像分开的
+ * 「代次 + 是否显示」那样读到新代次配旧 false，导致这一帧不算要撤、快照永远盖在画面上。
+ */
+internal class SnapshotGeneration {
+    /** 当前代次；0 表示没有快照。 */
+    @Volatile
+    var current: Int = 0
+        private set
+
+    /** 下一个要用的代次，只在主线程读写；只增不减，撤掉再显示也不会和以前任何一代重复。 */
+    private var next = 0
+
+    val active: Boolean get() = current != 0
+
+    /** 显示快照：分配新代次并置为当前，返回它（大于 0）。 */
+    fun show(): Int {
+        next += 1
+        current = next
+        return current
+    }
+
+    /** 撤掉快照：回到没有快照。 */
+    fun clear() {
+        current = 0
+    }
+
+    /** 这一代是否就是当前显示着的快照（0 或过期代次返回 false）。 */
+    fun isCurrent(generation: Int): Boolean = generation != 0 && current == generation
+}
+
+/**
  * GL 线程侧的撤快照时机（纯逻辑）。
  *
  * 纹理解析到新帧时记下当时显示的是哪一代快照，等这一帧真正画完再取出代次去撤。帧到了但着色器还没建好、
@@ -43,9 +75,9 @@ internal class SnapshotRequestTracker {
 internal class SnapshotFrameGate {
     private var pendingGeneration = -1
 
-    /** 纹理解析了新帧：快照正显示着就记下它的代次，等画完再撤；没显示快照时清掉旧的待撤代次。 */
-    fun onFrameConsumed(snapshotGeneration: Int, snapshotActive: Boolean) {
-        pendingGeneration = if (snapshotActive) snapshotGeneration else -1
+    /** 纹理解析了新帧：快照正显示着（代次大于 0）就记下它的代次，等画完再撤；没显示快照（0）时清掉旧的待撤代次。 */
+    fun onFrameConsumed(snapshotGeneration: Int) {
+        pendingGeneration = if (snapshotGeneration > 0) snapshotGeneration else -1
     }
 
     /** 这一帧真正画完了：返回待撤的快照代次（没有返回 -1），并清掉待撤状态。 */
@@ -66,7 +98,8 @@ internal class SnapshotFrameGate {
  *
  * - [request]：绑定解码器时定（画布重连过渡期旧画布比例和悬浮框对不上），同一解码器重新绑定也会更新；
  * - [active]：当前正在显示的快照是否按填满裁剪；取到快照时从 [request] 复制，同一解码器重绑时就地改；
- * - 画布重连结束或快照撤掉后 [request] 复位，避免之后 GL Surface 重建等路径拿到过期的填满要求。
+ * - 画布重连结束、换解码器/解绑/视图移除时 [request] 复位，避免之后 GL Surface 重建等路径拿到过期的填满要求；
+ *   重连过渡期内新画面先上屏撤掉当前快照时不复位（[clear] 传 `resetRequest = false`），否则再取快照会等比留黑边。
  */
 internal class SnapshotFillState {
     var request: Boolean = false
@@ -95,7 +128,10 @@ internal class SnapshotFillState {
         request = false
     }
 
-    /** 撤掉快照：当前显示方式清零；[resetRequest] 为 false 时保留填满要求（例如只是 GL Surface 重建，过渡还没结束）。 */
+    /**
+     * 撤掉快照：当前显示方式清零；[resetRequest] 为 false 时保留填满要求
+     * （例如 GL Surface 重建、或重连过渡期内新画面先上屏，过渡还没结束）。
+     */
     fun clear(resetRequest: Boolean = true) {
         active = false
         if (resetRequest) request = false
