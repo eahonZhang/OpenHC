@@ -234,6 +234,18 @@ class VideoDecoder @JvmOverloads constructor(
     /** 可抓快照的占位所用的离屏 GL 抓帧器；退回私有格式占位时为 null。 */
     private var placeholderGrabber: PlaceholderGrabber? = null
 
+    /**
+     * 后台预建好的离屏 GL 占位（尺寸 [warmWidth]×[warmHeight]）：正常投屏时就先把占位准备好，
+     * 切到占位时直接用，不用在锁里等 GL 初始化。只在锁内读写。
+     */
+    private var warmGrabber: PlaceholderGrabber? = null
+    private var warmWidth = 0
+    private var warmHeight = 0
+
+    /** 后台正在建预建占位时的目标尺寸（宽 0 表示没在建）。只在锁内读写。 */
+    private var warmBuildingWidth = 0
+    private var warmBuildingHeight = 0
+
     /** 退回私有格式时的 ImageReader（只用来吃帧、维持解码，不能抓快照）。 */
     private var placeholderReader: ImageReader? = null
 
@@ -383,6 +395,7 @@ class VideoDecoder @JvmOverloads constructor(
                 if (switchOutputLocked(c, target)) {
                     outputOnPlaceholder = false
                     closePlaceholderLocked()
+                    codecSps?.let { scheduleWarmPlaceholderLocked(it.width, it.height) }
                     Log.i(TAG, "输出切回视图 Surface")
                     scheduleReplayLocked(c)
                 } else {
@@ -421,19 +434,23 @@ class VideoDecoder @JvmOverloads constructor(
      * 占位退回了私有格式、还没出过帧、抓帧失败）。
      */
     fun takePlaceholderSnapshot(): Bitmap? {
-        lock.withLock {
+        // 锁里只取抓帧器引用：抓帧要等 GL 线程最多 2 秒，拿锁等会连带卡住解码线程和主线程。
+        val grabber = lock.withLock {
             if (closed || !outputOnPlaceholder) return null
-            val grabber = placeholderGrabber ?: return null
-            val start = SystemClock.elapsedRealtime()
-            return try {
-                val bitmap = grabber.takeSnapshot() ?: return null
-                Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}，用时 ${SystemClock.elapsedRealtime() - start}ms")
-                bitmap
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
-                null
-            }
+            placeholderGrabber ?: return null
         }
+        val start = SystemClock.elapsedRealtime()
+        val bitmap = try {
+            grabber.takeSnapshot() ?: return null
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
+            return null
+        }
+        // 抓帧期间输出可能已经切走、占位被释放，这一帧就不给视图了。
+        val stillCurrent = lock.withLock { !closed && outputOnPlaceholder && placeholderGrabber === grabber }
+        if (!stillCurrent) return null
+        Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}，用时 ${SystemClock.elapsedRealtime() - start}ms")
+        return bitmap
     }
 
     /** HiSight 视频回调：在调用 feedVideo 的线程上同步执行，帧数据只在回调期间有效。 */
@@ -981,7 +998,10 @@ class VideoDecoder @JvmOverloads constructor(
         retiringCodec = null
         flushing = false
         outputOnPlaceholder = surface !== viewSurface
-        if (!outputOnPlaceholder) closePlaceholderLocked()
+        if (!outputOnPlaceholder) {
+            closePlaceholderLocked()
+            scheduleWarmPlaceholderLocked(sps.width, sps.height)
+        }
         replays.reset()
         installedAtMs = now()
         firstInputSeen = false
@@ -1094,6 +1114,19 @@ class VideoDecoder @JvmOverloads constructor(
     private fun placeholderLocked(width: Int, height: Int, allowSnapshot: Boolean = true): Surface? {
         placeholder?.let { return it }
         if (allowSnapshot) {
+            val warm = warmGrabber
+            if (warm != null) {
+                warmGrabber = null
+                if (warmWidth == width && warmHeight == height) {
+                    placeholderGrabber = warm
+                    placeholderSnapshottable = true
+                    placeholder = warm.surface
+                    Log.i(TAG, "占位 Surface 用后台预建的离屏 GL 抓帧：${width}x$height")
+                    return placeholder
+                }
+                // 尺寸已经过时（换过解码器）：释放，按当前尺寸同步建。
+                warm.release()
+            }
             val grabber = try {
                 PlaceholderGrabber(width, height)
             } catch (e: RuntimeException) {
@@ -1109,6 +1142,66 @@ class VideoDecoder @JvmOverloads constructor(
             }
         }
         return createPrivatePlaceholder(width, height)
+    }
+
+    /**
+     * 正常投屏时就后台建一颗同尺寸的 GL 占位备着（[PlaceholderGrabber] 构造要等自己的 GL 线程初始化，
+     * 放在切到占位的路径里会卡住锁）。锁内调用，只在当前没占位、尺寸合法、开启后台解码时建。
+     */
+    private fun scheduleWarmPlaceholderLocked(width: Int, height: Int) {
+        if (closed || !options.decodeWithoutSurface || width <= 0 || height <= 0) return
+        if (outputOnPlaceholder || placeholder != null) return
+        val existing = warmGrabber
+        if (existing != null) {
+            if (warmWidth == width && warmHeight == height) return
+            warmGrabber = null
+            existing.release()
+        }
+        if (warmBuildingWidth > 0) {
+            // 已在后台建另一种尺寸，它建好发现过时会丢掉并补建当前尺寸，不并发建第二颗。
+            return
+        }
+        warmBuildingWidth = width
+        warmBuildingHeight = height
+        Thread({ warmPlaceholder(width, height) }, "OpenHC-PlaceholderWarm").start()
+    }
+
+    /** 后台线程：建一颗预建 GL 占位，完成后拿锁交接；用不上（已关闭、已切占位、尺寸过时）就释放。 */
+    private fun warmPlaceholder(width: Int, height: Int) {
+        var grabber: PlaceholderGrabber? = null
+        var failure: RuntimeException? = null
+        try {
+            grabber = PlaceholderGrabber(width, height)
+        } catch (e: RuntimeException) {
+            failure = e
+        }
+        var discard: PlaceholderGrabber? = null
+        lock.withLock {
+            if (warmBuildingWidth == width && warmBuildingHeight == height) {
+                warmBuildingWidth = 0
+                warmBuildingHeight = 0
+            }
+            val sps = codecSps
+            val usable = grabber != null && !closed && !outputOnPlaceholder && placeholder == null &&
+                sps != null && sps.width == width && sps.height == height
+            if (usable) {
+                // 同尺寸旧预建（理论上不会有）让位。
+                discard = warmGrabber
+                warmGrabber = grabber
+                warmWidth = width
+                warmHeight = height
+                Log.i(TAG, "离屏 GL 占位后台预建完成：${width}x$height")
+            } else {
+                discard = grabber
+                if (failure != null) {
+                    Log.w(TAG, "后台预建 GL 占位失败（${width}x$height）：${failure.message}；切到占位时再同步建")
+                } else if (grabber != null) {
+                    // 建好时已经用不上（尺寸过时、已切到占位等）：按当前需要的尺寸再备一颗（条件不满足时它自己会跳过）。
+                    sps?.let { scheduleWarmPlaceholderLocked(it.width, it.height) }
+                }
+            }
+        }
+        discard?.release()
     }
 
     /** 私有格式占位：ImageReader 取出来的帧直接关掉，只让解码器有个地方出帧。 */
@@ -1145,6 +1238,10 @@ class VideoDecoder @JvmOverloads constructor(
     private fun closePlaceholderLocked() {
         placeholderGrabber?.let {
             placeholderGrabber = null
+            it.release()
+        }
+        warmGrabber?.let {
+            warmGrabber = null
             it.release()
         }
         placeholderReader?.let { reader ->

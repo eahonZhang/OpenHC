@@ -163,7 +163,9 @@ projectionView.onInput = { input ->
   输出换到新的视图 Surface 后（切后台再回来、视图重建），解码器自己重放缓存、画出最后一帧，手机画面不变、
   不发新帧时也不会黑屏；接 Surface 的方式不用变。切走期间解码器在占位 Surface 上继续解码并留着最近一帧：
   占位用离屏 GL 抓帧（`PlaceholderGrabber`：SurfaceTexture + 独立 EGL 上下文，帧照样画到 Surface 上，
-  不受解码器输出私有颜色格式影响），切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，
+  不受解码器输出私有颜色格式影响），正常投屏时解码器就按当前分辨率在后台预建一颗备着，切到占位时直接用，
+  不在锁里等 GL 初始化；取快照也在锁外等 GL 线程，不卡住送帧和解码线程。
+  切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，
   可以像 `DockOverlayProjectionView` 那样先盖上去，等新画面真的上屏再撤，不用等重放完成
   （GL 占位建不了会退回私有格式 ImageReader，这时没有快照；还没出过帧或抓帧失败也返回 null）。
   悬浮窗在绑定解码器时就先取快照盖上（不等 GL Surface 建好），GL 就绪交还输出时已显示快照就不重复抓帧；
