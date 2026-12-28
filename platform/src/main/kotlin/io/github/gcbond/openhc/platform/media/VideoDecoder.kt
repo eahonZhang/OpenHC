@@ -1,6 +1,9 @@
 package io.github.gcbond.openhc.platform.media
 
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.PixelFormat
+import android.media.Image
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -67,7 +70,8 @@ import kotlin.math.abs
  * - 解码器报错（暂时性错误除外）、配置失败、卡死（见上）：释放解码器，下一个关键帧重建。
  * - SPS 里的尺寸、profile 等变了：在这个关键帧上当场换新解码器，不丢帧。
  * - Surface 没了（切后台、视图销毁）：默认把输出切到一个看不见的占位 Surface（setOutputSurface），解码不停、
- *   参考帧不断，Surface 回来时切回去并重放；切不过去才释放解码器、等关键帧。
+ *   参考帧不断，Surface 回来时切回去并重放；切不过去才释放解码器、等关键帧。占位优先用 RGBA_8888 的
+ *   ImageReader，保留最近一帧供切回时做快照（[takePlaceholderSnapshot]），建不了就退回私有格式。
  *
  * 释放解码器一律 stop + release，异常都接住；[close] 之后不再持有任何 MediaCodec。
  *
@@ -225,6 +229,13 @@ class VideoDecoder @JvmOverloads constructor(
     /** 视图 Surface 每换一次加一：排着的重放据此判断还算不算数。 */
     private var surfaceGeneration = 0
     private var placeholder: ImageReader? = null
+
+    /** 占位 Surface 是否用 RGBA_8888（可以取像素做快照）：建不了或者解码器不支持时退私有格式。 */
+    @Volatile
+    private var placeholderRgba = false
+
+    /** 占位 Surface 上最近出的一帧（只有 RGBA 占位才留，拿锁保护；新的到了就关掉旧的）。 */
+    private var placeholderFrame: Image? = null
     private var waitNotified = false
     private var maxInputSize = 0
     private var hintFps = 0
@@ -365,6 +376,8 @@ class VideoDecoder @JvmOverloads constructor(
             handler.post(pacerReset)
             val c = codec ?: return
             if (target != null) {
+                // 占位 Surface 上留着的最近一帧先还掉（快照已经拷成位图了），免得切换输出时占着缓冲。
+                releasePlaceholderFrameLocked()
                 if (switchOutputLocked(c, target)) {
                     outputOnPlaceholder = false
                     closePlaceholderLocked()
@@ -377,7 +390,7 @@ class VideoDecoder @JvmOverloads constructor(
             }
             val sps = codecSps
             if (options.decodeWithoutSurface && sps != null) {
-                val placeholderSurface = placeholderLocked(sps.width, sps.height)
+                var placeholderSurface = placeholderLocked(sps.width, sps.height)
                 if (placeholderSurface != null) {
                     // 先标记再切：切换过程中出的帧直接还给解码器，不往占位 Surface 上送。
                     outputOnPlaceholder = true
@@ -385,10 +398,67 @@ class VideoDecoder @JvmOverloads constructor(
                         Log.i(TAG, "没有视图 Surface，输出切到占位 Surface，继续解码")
                         return
                     }
+                    if (placeholderRgba) {
+                        Log.w(TAG, "占位 Surface（RGBA）切不过去，改用私有格式重试")
+                        closePlaceholderLocked()
+                        placeholderSurface = placeholderLocked(sps.width, sps.height, allowRgba = false)
+                        if (placeholderSurface != null && switchOutputLocked(c, placeholderSurface)) {
+                            Log.i(TAG, "没有视图 Surface，输出切到占位 Surface，继续解码（私有格式）")
+                            return
+                        }
+                    }
                 }
             }
             teardownLocked(ResyncReason.SURFACE_LOST)
         }
+    }
+
+    /**
+     * 切回投屏前调用：输出还在占位 Surface 上时，把占位解出来的最后一帧转成位图，给视图先顶上，
+     * 免得等重放（或者等手机新帧）的那段时间黑屏。任意线程；没有可用帧时返回 null（不在占位输出、
+     * 占位退回了私有格式、还没出过帧）。
+     */
+    fun takePlaceholderSnapshot(): Bitmap? {
+        lock.withLock {
+            if (closed || !outputOnPlaceholder) return null
+            val image = placeholderFrame ?: return null
+            return try {
+                val bitmap = imageToBitmap(image)
+                Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}")
+                bitmap
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "占位最后一帧转位图失败：${e.message}")
+                null
+            }
+        }
+    }
+
+    /** 占位 ImageReader 出的 RGBA 图像转成不透明位图（RGBA_8888 的字节序和 ARGB_8888 位图内存一致）。 */
+    private fun imageToBitmap(image: Image): Bitmap {
+        val width = image.width
+        val height = image.height
+        val plane = image.planes[0]
+        require(plane.pixelStride == 4) { "像素间距 ${plane.pixelStride} 不是 4" }
+        val rowBytes = width * 4
+        val rowStride = plane.rowStride
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        if (rowStride == rowBytes) {
+            val tight = plane.buffer.duplicate()
+            tight.position(0)
+            bitmap.copyPixelsFromBuffer(tight)
+        } else {
+            // 行之间有对齐填充：按行拷成紧凑排列再进位图。
+            val bytes = ByteArray(rowBytes * height)
+            val source = plane.buffer.duplicate()
+            for (y in 0 until height) {
+                source.position(y * rowStride)
+                source.get(bytes, y * rowBytes, rowBytes)
+            }
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+        }
+        // 视频帧不需要透明，别让位图里的 alpha 通道（解码器可能给 0）把画面变透明。
+        bitmap.setHasAlpha(false)
+        return bitmap
     }
 
     /** HiSight 视频回调：在调用 feedVideo 的线程上同步执行，帧数据只在回调期间有效。 */
@@ -679,9 +749,16 @@ class VideoDecoder @JvmOverloads constructor(
         presenter.onIdle(visible)
     }
 
-    /** [presenter] 的出口（解码线程）：要上屏的按节拍送，不上屏的直接还给解码器。 */
+    /**
+     * [presenter] 的出口（解码线程）：要上屏的按节拍送；看不见的（占位 Surface）如果占位是可取快照的 RGBA，
+     * 照样让它画到占位 Surface 上（ImageReader 会留最近一帧），否则直接还给解码器。
+     */
     private fun releaseOutput(index: Int, render: Boolean) {
-        if (render) showOutput(index) else releaseNow(index, false)
+        if (render) {
+            showOutput(index)
+        } else {
+            releaseNow(index, outputOnPlaceholder && placeholderRgba)
+        }
     }
 
     private fun releaseNow(index: Int, render: Boolean) {
@@ -749,7 +826,8 @@ class VideoDecoder @JvmOverloads constructor(
         val c = outputCodec
         if (c == null || c !== codec || flushing) return
         val visible = !outputOnPlaceholder
-        releaseNow(index, visible)
+        // 看不见时如果占位 Surface 是 RGBA 的，仍画上去（只用来留最近一帧做切回快照）。
+        releaseNow(index, visible || placeholderRgba)
         if (visible) stats.onShown(pacer.shownLatchNs - pacer.shownOutputNs, pacer.shownExtraNs)
     }
 
@@ -761,9 +839,9 @@ class VideoDecoder @JvmOverloads constructor(
         handler.removeCallbacks(heldDue)
         val c = outputCodec
         if (c != null && c === codec && !flushing) {
-            val visible = !outputOnPlaceholder
+            val drawNewest = !outputOnPlaceholder || placeholderRgba
             val newest = pacer.queued - 1
-            for (i in 0..newest) releaseNow(heldIndices[i], visible && i == newest)
+            for (i in 0..newest) releaseNow(heldIndices[i], drawNewest && i == newest)
         }
         pacer.reset()
     }
@@ -811,40 +889,52 @@ class VideoDecoder @JvmOverloads constructor(
     // ---------------------------------------------------------------- 解码器生命周期
 
     private fun configureLocked(sps: H264Sps): Boolean {
-        val surface = outputSurfaceLocked(sps)
-        if (surface == null) {
-            requireSyncLocked(ResyncReason.SURFACE_LOST)
+        var target: Surface? = outputSurfaceLocked(sps)
+        while (true) {
+            val surface = target
+            if (surface == null) {
+                requireSyncLocked(ResyncReason.SURFACE_LOST)
+                return false
+            }
+            val csd0 = params.csd0()
+            val csd1 = params.csd1()
+            val decodeOrder = sps.reorderFree || !sawBSlice
+            val inputSize = maxOf(maxInputSize, sps.codedWidth * sps.codedHeight, MIN_INPUT_SIZE)
+            val candidates: List<DecoderCatalog.Candidate?> =
+                DecoderCatalog.candidates(sps.width, sps.height).ifEmpty { listOf(null) }
+            for (candidate in candidates) {
+                val vendorKeys = if (options.vendorLowLatency && candidate != null) {
+                    VendorLowLatency.keys(candidate.name, decodeOrder)
+                } else {
+                    emptyList()
+                }
+                val tiers = if (vendorKeys.isEmpty()) TIERS_WITHOUT_VENDOR else TIERS
+                for (tier in tiers) {
+                    val c = createCodec(candidate) ?: break
+                    val format = buildFormat(candidate, tier, sps, csd0, csd1, inputSize, vendorKeys)
+                    if (startCodec(c, format, surface, tier)) {
+                        installLocked(c, sps, decodeOrder, surface, tier)
+                        return true
+                    }
+                    releaseQuietly(c)
+                }
+            }
+            // 解码器起不来时，如果占位 Surface 是可取快照的 RGBA 格式，换成私有格式再试一轮：解码优先。
+            if (placeholder?.surface === surface) {
+                val rgba = placeholderRgba
+                closePlaceholderLocked()
+                if (rgba) {
+                    Log.w(TAG, "占位 Surface（RGBA）建不起解码器，改用私有格式重试")
+                    target = placeholderLocked(sps.width, sps.height, allowRgba = false)
+                    if (target != null) continue
+                }
+            }
+            Log.e(TAG, "没有能用的 H.264 解码器（${sps.width}x${sps.height}）")
+            val detail = "${sps.width}x${sps.height}"
+            notifyListener { onDecoderUnavailable(detail) }
+            requireSyncLocked(ResyncReason.DECODER_ERROR)
             return false
         }
-        val csd0 = params.csd0()
-        val csd1 = params.csd1()
-        val decodeOrder = sps.reorderFree || !sawBSlice
-        val inputSize = maxOf(maxInputSize, sps.codedWidth * sps.codedHeight, MIN_INPUT_SIZE)
-        val candidates: List<DecoderCatalog.Candidate?> =
-            DecoderCatalog.candidates(sps.width, sps.height).ifEmpty { listOf(null) }
-        for (candidate in candidates) {
-            val vendorKeys = if (options.vendorLowLatency && candidate != null) {
-                VendorLowLatency.keys(candidate.name, decodeOrder)
-            } else {
-                emptyList()
-            }
-            val tiers = if (vendorKeys.isEmpty()) TIERS_WITHOUT_VENDOR else TIERS
-            for (tier in tiers) {
-                val c = createCodec(candidate) ?: break
-                val format = buildFormat(candidate, tier, sps, csd0, csd1, inputSize, vendorKeys)
-                if (startCodec(c, format, surface, tier)) {
-                    installLocked(c, sps, decodeOrder, surface, tier)
-                    return true
-                }
-                releaseQuietly(c)
-            }
-        }
-        Log.e(TAG, "没有能用的 H.264 解码器（${sps.width}x${sps.height}）")
-        if (placeholder?.surface === surface) closePlaceholderLocked()
-        val detail = "${sps.width}x${sps.height}"
-        notifyListener { onDecoderUnavailable(detail) }
-        requireSyncLocked(ResyncReason.DECODER_ERROR)
-        return false
     }
 
     private fun createCodec(candidate: DecoderCatalog.Candidate?): MediaCodec? = try {
@@ -1022,31 +1112,82 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 占位 Surface：一个私有格式的 ImageReader。在它上面时出帧不送显，解码器只是照常解码、维持参考帧；
-     * 万一有帧送过来，取出来直接丢掉，免得占住缓冲。
+     * 占位 Surface：在它上面时出帧不送显，解码器只是照常解码、维持参考帧。优先用 RGBA_8888 的 ImageReader，
+     * 留着最近出的一帧不关，切回投屏时转成快照先顶上（见 [takePlaceholderSnapshot]）；建不了就退回私有格式，
+     * 帧取出来直接丢掉，免得占住缓冲。
      */
-    private fun placeholderLocked(width: Int, height: Int): Surface? {
+    private fun placeholderLocked(width: Int, height: Int, allowRgba: Boolean = true): Surface? {
         placeholder?.let { return it.surface }
-        return try {
-            val reader = ImageReader.newInstance(width, height, ImageFormat.PRIVATE, PLACEHOLDER_IMAGES)
-            reader.setOnImageAvailableListener({ r ->
-                try {
-                    r.acquireLatestImage()?.close()
-                } catch (e: RuntimeException) {
-                    // 读者已关闭，或者取图失败：丢掉即可。
-                }
-            }, handler)
-            placeholder = reader
-            reader.surface
+        if (allowRgba) {
+            val rgba = createPlaceholder(width, height, PixelFormat.RGBA_8888, rgba = true)
+            if (rgba != null) return rgba
+            Log.w(TAG, "占位 Surface 不能用 RGBA_8888，退回私有格式（切回时没有快照）")
+        }
+        return createPlaceholder(width, height, ImageFormat.PRIVATE, rgba = false)
+    }
+
+    private fun createPlaceholder(width: Int, height: Int, format: Int, rgba: Boolean): Surface? {
+        val reader = try {
+            ImageReader.newInstance(width, height, format, PLACEHOLDER_IMAGES)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "建不了占位 Surface：${e.message}")
+            Log.w(TAG, "建不了占位 Surface（format=$format）：${e.message}")
+            return null
+        }
+        try {
+            reader.setOnImageAvailableListener({ r -> onPlaceholderImageAvailable(r) }, handler)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "占位 Surface 注册取帧回调失败（format=$format）：${e.message}")
+            try {
+                reader.close()
+            } catch (ignored: RuntimeException) {
+                // 关闭失败也不影响后续。
+            }
+            return null
+        }
+        placeholder = reader
+        placeholderRgba = rgba
+        return reader.surface
+    }
+
+    /** 占位 Surface 来了一帧：RGBA 的留最新一帧（旧的关掉），私有的取出来直接丢掉，免得占住缓冲。 */
+    private fun onPlaceholderImageAvailable(reader: ImageReader) {
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (e: RuntimeException) {
+            // 读者已关闭，或者取图失败：丢掉即可。
             null
+        } ?: return
+        val hold = lock.withLock {
+            if (placeholder === reader && placeholderRgba) {
+                releasePlaceholderFrameLocked()
+                placeholderFrame = image
+                true
+            } else {
+                false
+            }
+        }
+        if (!hold) closeImageQuietly(image)
+    }
+
+    private fun releasePlaceholderFrameLocked() {
+        val image = placeholderFrame ?: return
+        placeholderFrame = null
+        closeImageQuietly(image)
+    }
+
+    private fun closeImageQuietly(image: Image) {
+        try {
+            image.close()
+        } catch (e: RuntimeException) {
+            // 已经关了也没关系。
         }
     }
 
     private fun closePlaceholderLocked() {
+        releasePlaceholderFrameLocked()
         val reader = placeholder ?: return
         placeholder = null
+        placeholderRgba = false
         try {
             reader.close()
         } catch (e: RuntimeException) {
@@ -1113,7 +1254,8 @@ class VideoDecoder @JvmOverloads constructor(
                 outputCodec = c
             }
             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                releaseOutput(index, false)
+                // 参数集不是画面，不往占位 Surface 上画。
+                releaseNow(index, false)
                 return
             }
             val visible = !outputOnPlaceholder
