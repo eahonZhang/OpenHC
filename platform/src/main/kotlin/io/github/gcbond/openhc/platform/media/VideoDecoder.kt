@@ -2,8 +2,6 @@ package io.github.gcbond.openhc.platform.media
 
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
-import android.graphics.PixelFormat
-import android.media.Image
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -70,8 +68,9 @@ import kotlin.math.abs
  * - 解码器报错（暂时性错误除外）、配置失败、卡死（见上）：释放解码器，下一个关键帧重建。
  * - SPS 里的尺寸、profile 等变了：在这个关键帧上当场换新解码器，不丢帧。
  * - Surface 没了（切后台、视图销毁）：默认把输出切到一个看不见的占位 Surface（setOutputSurface），解码不停、
- *   参考帧不断，Surface 回来时切回去并重放；切不过去才释放解码器、等关键帧。占位优先用 RGBA_8888 的
- *   ImageReader，保留最近一帧供切回时做快照（[takePlaceholderSnapshot]），建不了就退回私有格式。
+ *   参考帧不断，Surface 回来时切回去并重放；切不过去才释放解码器、等关键帧。占位优先用离屏 GL 抓帧
+ *   （SurfaceTexture + 独立 EGL 上下文，见 [PlaceholderGrabber]），保留最近一帧供切回时做快照
+ *   （[takePlaceholderSnapshot]），建不了就退回私有格式 ImageReader。
  *
  * 释放解码器一律 stop + release，异常都接住；[close] 之后不再持有任何 MediaCodec。
  *
@@ -101,7 +100,8 @@ import kotlin.math.abs
  *
  * ## 安卓版本
  * 用到的异步回调、setOutputSurface、异步模式下 flush 后重新 start、上屏回调、私有格式的 ImageReader、
- * 非主线程上的 Choreographer、屏幕的帧时间偏移和送显提前量都是安卓 6.0（API 23）就有的，minSdk 下全部可用。
+ * 离屏 GL 抓帧（EGL14 / SurfaceTexture）、非主线程上的 Choreographer、屏幕的帧时间偏移和送显提前量
+ * 都是安卓 6.0（API 23）就有的，minSdk 下全部可用。
  * 标准低延迟模式要安卓 11（API 30），更早的系统只靠厂商键和实时优先级；判断解码器是不是硬件、
  * 跳过别名在安卓 10（API 29）以下按名字判断。
  */
@@ -228,14 +228,18 @@ class VideoDecoder @JvmOverloads constructor(
 
     /** 视图 Surface 每换一次加一：排着的重放据此判断还算不算数。 */
     private var surfaceGeneration = 0
-    private var placeholder: ImageReader? = null
+    /** 占位 Surface（输出没地方去时画到这里）；null 表示还没建或者已经释放。 */
+    private var placeholder: Surface? = null
 
-    /** 占位 Surface 是否用 RGBA_8888（可以取像素做快照）：建不了或者解码器不支持时退私有格式。 */
+    /** 可抓快照的占位所用的离屏 GL 抓帧器；退回私有格式占位时为 null。 */
+    private var placeholderGrabber: PlaceholderGrabber? = null
+
+    /** 退回私有格式时的 ImageReader（只用来吃帧、维持解码，不能抓快照）。 */
+    private var placeholderReader: ImageReader? = null
+
+    /** 当前占位能不能抓快照（GL 占位）：占位期间要真的把帧画上去（releaseOutputBuffer(render=true)）。 */
     @Volatile
-    private var placeholderRgba = false
-
-    /** 占位 Surface 上最近出的一帧（只有 RGBA 占位才留，拿锁保护；新的到了就关掉旧的）。 */
-    private var placeholderFrame: Image? = null
+    private var placeholderSnapshottable = false
     private var waitNotified = false
     private var maxInputSize = 0
     private var hintFps = 0
@@ -376,8 +380,6 @@ class VideoDecoder @JvmOverloads constructor(
             handler.post(pacerReset)
             val c = codec ?: return
             if (target != null) {
-                // 占位 Surface 上留着的最近一帧先还掉（快照已经拷成位图了），免得切换输出时占着缓冲。
-                releasePlaceholderFrameLocked()
                 if (switchOutputLocked(c, target)) {
                     outputOnPlaceholder = false
                     closePlaceholderLocked()
@@ -390,19 +392,19 @@ class VideoDecoder @JvmOverloads constructor(
             }
             val sps = codecSps
             if (options.decodeWithoutSurface && sps != null) {
-                var placeholderSurface = placeholderLocked(sps.width, sps.height)
-                if (placeholderSurface != null) {
-                    // 先标记再切：切换过程中出的帧直接还给解码器，不往占位 Surface 上送。
+                var placeholderTarget = placeholderLocked(sps.width, sps.height)
+                if (placeholderTarget != null) {
+                    // 先标记再切：切换完成前出的帧按占位处理（可抓快照的占位照样画上去，留最新一帧）。
                     outputOnPlaceholder = true
-                    if (switchOutputLocked(c, placeholderSurface)) {
+                    if (switchOutputLocked(c, placeholderTarget)) {
                         Log.i(TAG, "没有视图 Surface，输出切到占位 Surface，继续解码")
                         return
                     }
-                    if (placeholderRgba) {
-                        Log.w(TAG, "占位 Surface（RGBA）切不过去，改用私有格式重试")
+                    if (placeholderSnapshottable) {
+                        Log.w(TAG, "GL 占位 Surface 切不过去，改用私有格式重试")
                         closePlaceholderLocked()
-                        placeholderSurface = placeholderLocked(sps.width, sps.height, allowRgba = false)
-                        if (placeholderSurface != null && switchOutputLocked(c, placeholderSurface)) {
+                        placeholderTarget = placeholderLocked(sps.width, sps.height, allowSnapshot = false)
+                        if (placeholderTarget != null && switchOutputLocked(c, placeholderTarget)) {
                             Log.i(TAG, "没有视图 Surface，输出切到占位 Surface，继续解码（私有格式）")
                             return
                         }
@@ -414,51 +416,23 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 切回投屏前调用：输出还在占位 Surface 上时，把占位解出来的最后一帧转成位图，给视图先顶上，
+     * 切回投屏前调用：输出还在占位 Surface 上时，把占位解出来的最后一帧抓成位图，给视图先顶上，
      * 免得等重放（或者等手机新帧）的那段时间黑屏。任意线程；没有可用帧时返回 null（不在占位输出、
-     * 占位退回了私有格式、还没出过帧）。
+     * 占位退回了私有格式、还没出过帧、抓帧失败）。
      */
     fun takePlaceholderSnapshot(): Bitmap? {
         lock.withLock {
             if (closed || !outputOnPlaceholder) return null
-            val image = placeholderFrame ?: return null
+            val grabber = placeholderGrabber ?: return null
             return try {
-                val bitmap = imageToBitmap(image)
+                val bitmap = grabber.takeSnapshot() ?: return null
                 Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}")
                 bitmap
             } catch (e: RuntimeException) {
-                Log.w(TAG, "占位最后一帧转位图失败：${e.message}")
+                Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
                 null
             }
         }
-    }
-
-    /** 占位 ImageReader 出的 RGBA 图像转成不透明位图（RGBA_8888 的字节序和 ARGB_8888 位图内存一致）。 */
-    private fun imageToBitmap(image: Image): Bitmap {
-        val width = image.width
-        val height = image.height
-        val plane = image.planes[0]
-        require(plane.pixelStride == 4) { "像素间距 ${plane.pixelStride} 不是 4" }
-        val rowBytes = width * 4
-        val rowStride = plane.rowStride
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        if (rowStride == rowBytes) {
-            val tight = plane.buffer.duplicate()
-            tight.position(0)
-            bitmap.copyPixelsFromBuffer(tight)
-        } else {
-            // 行之间有对齐填充：按行拷成紧凑排列再进位图。
-            val bytes = ByteArray(rowBytes * height)
-            val source = plane.buffer.duplicate()
-            for (y in 0 until height) {
-                source.position(y * rowStride)
-                source.get(bytes, y * rowBytes, rowBytes)
-            }
-            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
-        }
-        // 视频帧不需要透明，别让位图里的 alpha 通道（解码器可能给 0）把画面变透明。
-        bitmap.setHasAlpha(false)
-        return bitmap
     }
 
     /** HiSight 视频回调：在调用 feedVideo 的线程上同步执行，帧数据只在回调期间有效。 */
@@ -750,14 +724,14 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * [presenter] 的出口（解码线程）：要上屏的按节拍送；看不见的（占位 Surface）如果占位是可取快照的 RGBA，
-     * 照样让它画到占位 Surface 上（ImageReader 会留最近一帧），否则直接还给解码器。
+     * [presenter] 的出口（解码线程）：要上屏的按节拍送；看不见的（占位 Surface）如果占位是 GL 抓帧，
+     * 照样让它画到占位 Surface 上（SurfaceTexture 会留最新一帧做快照），否则直接还给解码器。
      */
     private fun releaseOutput(index: Int, render: Boolean) {
         if (render) {
             showOutput(index)
         } else {
-            releaseNow(index, outputOnPlaceholder && placeholderRgba)
+            releaseNow(index, outputOnPlaceholder && placeholderSnapshottable)
         }
     }
 
@@ -826,8 +800,8 @@ class VideoDecoder @JvmOverloads constructor(
         val c = outputCodec
         if (c == null || c !== codec || flushing) return
         val visible = !outputOnPlaceholder
-        // 看不见时如果占位 Surface 是 RGBA 的，仍画上去（只用来留最近一帧做切回快照）。
-        releaseNow(index, visible || placeholderRgba)
+        // 看不见时如果占位是 GL 抓帧的，仍画上去（只用来留最近一帧做切回快照）。
+        releaseNow(index, visible || placeholderSnapshottable)
         if (visible) stats.onShown(pacer.shownLatchNs - pacer.shownOutputNs, pacer.shownExtraNs)
     }
 
@@ -839,7 +813,7 @@ class VideoDecoder @JvmOverloads constructor(
         handler.removeCallbacks(heldDue)
         val c = outputCodec
         if (c != null && c === codec && !flushing) {
-            val drawNewest = !outputOnPlaceholder || placeholderRgba
+            val drawNewest = !outputOnPlaceholder || placeholderSnapshottable
             val newest = pacer.queued - 1
             for (i in 0..newest) releaseNow(heldIndices[i], drawNewest && i == newest)
         }
@@ -919,13 +893,13 @@ class VideoDecoder @JvmOverloads constructor(
                     releaseQuietly(c)
                 }
             }
-            // 解码器起不来时，如果占位 Surface 是可取快照的 RGBA 格式，换成私有格式再试一轮：解码优先。
-            if (placeholder?.surface === surface) {
-                val rgba = placeholderRgba
+            // 解码器起不来时，如果占位用的是 GL 抓帧，换成私有格式再试一轮：解码优先。
+            if (placeholder === surface) {
+                val snapshottable = placeholderSnapshottable
                 closePlaceholderLocked()
-                if (rgba) {
-                    Log.w(TAG, "占位 Surface（RGBA）建不起解码器，改用私有格式重试")
-                    target = placeholderLocked(sps.width, sps.height, allowRgba = false)
+                if (snapshottable) {
+                    Log.w(TAG, "GL 占位 Surface 建不起解码器，改用私有格式重试")
+                    target = placeholderLocked(sps.width, sps.height, allowSnapshot = false)
                     if (target != null) continue
                 }
             }
@@ -1112,31 +1086,48 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 占位 Surface：在它上面时出帧不送显，解码器只是照常解码、维持参考帧。优先用 RGBA_8888 的 ImageReader，
-     * 留着最近出的一帧不关，切回投屏时转成快照先顶上（见 [takePlaceholderSnapshot]）；建不了就退回私有格式，
-     * 帧取出来直接丢掉，免得占住缓冲。
+     * 占位 Surface：在它上面时出帧不送显，解码器只是照常解码、维持参考帧。优先用离屏 GL 抓帧
+     * （[PlaceholderGrabber]：解码器把帧画到 SurfaceTexture，不依赖输出颜色格式），切回投屏时可以抓最后一帧做快照
+     * （见 [takePlaceholderSnapshot]）；建不了 EGL/SurfaceTexture 就退回私有格式的 ImageReader，帧取出来直接丢掉。
      */
-    private fun placeholderLocked(width: Int, height: Int, allowRgba: Boolean = true): Surface? {
-        placeholder?.let { return it.surface }
-        if (allowRgba) {
-            val rgba = createPlaceholder(width, height, PixelFormat.RGBA_8888, rgba = true)
-            if (rgba != null) return rgba
-            Log.w(TAG, "占位 Surface 不能用 RGBA_8888，退回私有格式（切回时没有快照）")
+    private fun placeholderLocked(width: Int, height: Int, allowSnapshot: Boolean = true): Surface? {
+        placeholder?.let { return it }
+        if (allowSnapshot) {
+            val grabber = try {
+                PlaceholderGrabber(width, height)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "建不了 GL 占位（${e.message}），退回私有格式（切回时没有快照）")
+                null
+            }
+            if (grabber != null) {
+                placeholderGrabber = grabber
+                placeholderSnapshottable = true
+                placeholder = grabber.surface
+                Log.i(TAG, "占位 Surface 用离屏 GL 抓帧：${width}x$height")
+                return placeholder
+            }
         }
-        return createPlaceholder(width, height, ImageFormat.PRIVATE, rgba = false)
+        return createPrivatePlaceholder(width, height)
     }
 
-    private fun createPlaceholder(width: Int, height: Int, format: Int, rgba: Boolean): Surface? {
+    /** 私有格式占位：ImageReader 取出来的帧直接关掉，只让解码器有个地方出帧。 */
+    private fun createPrivatePlaceholder(width: Int, height: Int): Surface? {
         val reader = try {
-            ImageReader.newInstance(width, height, format, PLACEHOLDER_IMAGES)
+            ImageReader.newInstance(width, height, ImageFormat.PRIVATE, PLACEHOLDER_IMAGES)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "建不了占位 Surface（format=$format）：${e.message}")
+            Log.w(TAG, "建不了占位 Surface（PRIVATE）：${e.message}")
             return null
         }
         try {
-            reader.setOnImageAvailableListener({ r -> onPlaceholderImageAvailable(r) }, handler)
+            reader.setOnImageAvailableListener({ r ->
+                try {
+                    r.acquireLatestImage()?.close()
+                } catch (e: RuntimeException) {
+                    // 读者已关闭，或者取图失败：丢掉即可。
+                }
+            }, handler)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "占位 Surface 注册取帧回调失败（format=$format）：${e.message}")
+            Log.w(TAG, "占位 Surface 注册取帧回调失败：${e.message}")
             try {
                 reader.close()
             } catch (ignored: RuntimeException) {
@@ -1144,55 +1135,27 @@ class VideoDecoder @JvmOverloads constructor(
             }
             return null
         }
-        placeholder = reader
-        placeholderRgba = rgba
-        return reader.surface
-    }
-
-    /** 占位 Surface 来了一帧：RGBA 的留最新一帧（旧的关掉），私有的取出来直接丢掉，免得占住缓冲。 */
-    private fun onPlaceholderImageAvailable(reader: ImageReader) {
-        val image = try {
-            reader.acquireLatestImage()
-        } catch (e: RuntimeException) {
-            // 读者已关闭，或者取图失败：丢掉即可。
-            null
-        } ?: return
-        val hold = lock.withLock {
-            if (placeholder === reader && placeholderRgba) {
-                releasePlaceholderFrameLocked()
-                placeholderFrame = image
-                true
-            } else {
-                false
-            }
-        }
-        if (!hold) closeImageQuietly(image)
-    }
-
-    private fun releasePlaceholderFrameLocked() {
-        val image = placeholderFrame ?: return
-        placeholderFrame = null
-        closeImageQuietly(image)
-    }
-
-    private fun closeImageQuietly(image: Image) {
-        try {
-            image.close()
-        } catch (e: RuntimeException) {
-            // 已经关了也没关系。
-        }
+        placeholderReader = reader
+        placeholderSnapshottable = false
+        placeholder = reader.surface
+        return placeholder
     }
 
     private fun closePlaceholderLocked() {
-        releasePlaceholderFrameLocked()
-        val reader = placeholder ?: return
-        placeholder = null
-        placeholderRgba = false
-        try {
-            reader.close()
-        } catch (e: RuntimeException) {
-            // 关闭失败也不影响后续。
+        placeholderGrabber?.let {
+            placeholderGrabber = null
+            it.release()
         }
+        placeholderReader?.let { reader ->
+            placeholderReader = null
+            try {
+                reader.close()
+            } catch (e: RuntimeException) {
+                // 关闭失败也不影响后续。
+            }
+        }
+        placeholder = null
+        placeholderSnapshottable = false
     }
 
     private fun switchOutputLocked(c: MediaCodec, target: Surface): Boolean = try {

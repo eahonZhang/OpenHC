@@ -1,0 +1,417 @@
+package io.github.gcbond.openhc.platform.media
+
+import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+import io.github.gcbond.openhc.platform.log.Log
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * 占位输出的离屏 GL 抓帧：解码器不把帧送显时，照样画到一个 [SurfaceTexture] 上（和正常投屏走同一条
+ * Surface 输出路径，不受解码器输出私有颜色格式影响），自己用独立的 EGL 上下文把最新一帧画到 FBO 再读成位图。
+ * 切回投屏前调 [takeSnapshot] 拿最后一帧盖在视图上，新画面出来就撤掉。
+ *
+ * 线程：构造时起一个自己的 HandlerThread（带 EGL 上下文，一直 current）。SurfaceTexture 的帧回调、
+ * updateTexImage 和抓帧都在这条线程上串行执行；[takeSnapshot] 同步等结果（任意线程），失败或超时返回 null。
+ * 用完调 [release] 释放 Surface、SurfaceTexture 和 EGL 资源。
+ */
+internal class PlaceholderGrabber(private val width: Int, private val height: Int) {
+
+    private val thread = HandlerThread("OpenHC-PlaceholderGL").also { it.start() }
+    private val handler = Handler(thread.looper)
+
+    @Volatile
+    private var closed = false
+
+    private var eglDisplay: EGLDisplay? = null
+    private var eglContext: EGLContext? = null
+    private var eglSurface: EGLSurface? = null
+    private var glReady = false
+
+    private var program = 0
+    private var posLoc = -1
+    private var texLoc = -1
+    private var matrixLoc = -1
+    private var samplerLoc = -1
+    private val positions: FloatBuffer = floatBufferOf(
+        -1f, -1f,
+        1f, -1f,
+        -1f, 1f,
+        1f, 1f,
+    )
+    private val texCoords: FloatBuffer = floatBufferOf(
+        0f, 0f,
+        1f, 0f,
+        0f, 1f,
+        1f, 1f,
+    )
+
+    private var textureName = 0
+    private var surfaceTexture: SurfaceTexture? = null
+    private var placeholderSurface: Surface? = null
+    private var hasFrame = false
+
+    val surface: Surface
+        get() = placeholderSurface ?: throw IllegalStateException("占位 Surface 还没就绪")
+
+    init {
+        var failure: Throwable? = null
+        val latch = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                initGl()
+            } catch (t: Throwable) {
+                failure = t
+                releaseGl()
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted || !latch.await(INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            closed = true
+            thread.quitSafely()
+            throw IllegalStateException("占位 GL 线程初始化超时")
+        }
+        failure?.let {
+            closed = true
+            thread.quitSafely()
+            throw IllegalStateException("占位 GL 初始化失败：${it.message ?: it.javaClass.simpleName}", it)
+        }
+    }
+
+    private fun initGl() {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (display == null || display == EGL14.EGL_NO_DISPLAY) {
+            throw IllegalStateException("拿不到 EGL display")
+        }
+        eglDisplay = display
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+            throw IllegalStateException("EGL 初始化失败")
+        }
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_NONE,
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        if (!EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, configs.size, numConfigs, 0) ||
+            numConfigs[0] <= 0
+        ) {
+            throw IllegalStateException("没有可用的 EGL 配置")
+        }
+        val config = configs[0] ?: throw IllegalStateException("没有可用的 EGL 配置")
+        val context = EGL14.eglCreateContext(
+            display,
+            config,
+            EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE),
+            0,
+        )
+        if (context == null || context == EGL14.EGL_NO_CONTEXT) {
+            throw IllegalStateException("建不了 EGL 上下文")
+        }
+        eglContext = context
+        val pbuffer = EGL14.eglCreatePbufferSurface(
+            display,
+            config,
+            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE),
+            0,
+        )
+        if (pbuffer == null || pbuffer == EGL14.EGL_NO_SURFACE) {
+            throw IllegalStateException("建不了 EGL pbuffer")
+        }
+        eglSurface = pbuffer
+        if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+            throw IllegalStateException("EGL 上下文切不过去")
+        }
+        glReady = true
+
+        buildProgram()
+
+        val names = IntArray(1)
+        GLES20.glGenTextures(1, names, 0)
+        if (names[0] == 0) throw IllegalStateException("建不了外部纹理")
+        textureName = names[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureName)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        // 构造必须在 EGL 上下文 current 的线程上做（纹理名属于这个上下文）；帧回调直接排在这条线程的队列里。
+        @Suppress("DEPRECATION")
+        val st = SurfaceTexture(textureName)
+        st.setDefaultBufferSize(width, height)
+        st.setOnFrameAvailableListener({ onFrameAvailable() }, handler)
+        surfaceTexture = st
+        placeholderSurface = Surface(st)
+    }
+
+    private fun buildProgram() {
+        val vertex = compileShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
+        val fragment = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+        val p = GLES20.glCreateProgram()
+        if (p == 0) throw IllegalStateException("建不了着色器程序")
+        GLES20.glAttachShader(p, vertex)
+        GLES20.glAttachShader(p, fragment)
+        GLES20.glLinkProgram(p)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(vertex)
+        GLES20.glDeleteShader(fragment)
+        if (status[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(p)
+            GLES20.glDeleteProgram(p)
+            throw IllegalStateException("着色器链接失败：$log")
+        }
+        program = p
+        posLoc = GLES20.glGetAttribLocation(p, "aPos")
+        texLoc = GLES20.glGetAttribLocation(p, "aTexCoord")
+        matrixLoc = GLES20.glGetUniformLocation(p, "uSTMatrix")
+        samplerLoc = GLES20.glGetUniformLocation(p, "sTexture")
+        if (posLoc < 0 || texLoc < 0 || matrixLoc < 0 || samplerLoc < 0) {
+            throw IllegalStateException("着色器变量位置不对：pos=$posLoc tex=$texLoc matrix=$matrixLoc sampler=$samplerLoc")
+        }
+    }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        if (shader == 0) throw IllegalStateException("建不了着色器")
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            val log = GLES20.glGetShaderInfoLog(shader)
+            GLES20.glDeleteShader(shader)
+            throw IllegalStateException("着色器编译失败：$log")
+        }
+        return shader
+    }
+
+    /** 解码器往占位 Surface 画了一帧：把纹理更新到最新一帧（旧的缓冲随之还给 SurfaceTexture）。 */
+    private fun onFrameAvailable() {
+        if (closed) return
+        try {
+            surfaceTexture?.updateTexImage()
+            hasFrame = true
+        } catch (e: RuntimeException) {
+            // 已经释放了，忽略。
+        }
+    }
+
+    /** 把当前纹理画到 FBO 再读成位图；还没收到过帧、或者不在 GL 状态时返回 null。 */
+    fun takeSnapshot(): Bitmap? {
+        if (closed) return null
+        var bitmap: Bitmap? = null
+        var failure: Throwable? = null
+        val latch = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                bitmap = renderSnapshot()
+            } catch (t: Throwable) {
+                failure = t
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted) return null
+        if (!latch.await(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            Log.w(TAG, "取占位快照超时（${SNAPSHOT_TIMEOUT_MS}ms）")
+            return null
+        }
+        failure?.let { Log.w(TAG, "取占位快照失败：${it.message ?: it.javaClass.simpleName}") }
+        return bitmap
+    }
+
+    private fun renderSnapshot(): Bitmap? {
+        if (!hasFrame) return null
+        val st = surfaceTexture ?: return null
+        if (!glReady || width <= 0 || height <= 0) return null
+        val matrix = FloatArray(16)
+        st.getTransformMatrix(matrix)
+        val fboNames = IntArray(1)
+        val texNames = IntArray(1)
+        try {
+            GLES20.glGenFramebuffers(1, fboNames, 0)
+            GLES20.glGenTextures(1, texNames, 0)
+            if (fboNames[0] == 0 || texNames[0] == 0) throw IllegalStateException("建不了 FBO")
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texNames[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+            )
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboNames[0])
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, texNames[0], 0,
+            )
+            val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                throw IllegalStateException("FBO 不完整：${Integer.toHexString(status)}")
+            }
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+            GLES20.glColorMask(true, true, true, true)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureName)
+            GLES20.glUniform1i(samplerLoc, 0)
+            GLES20.glUniformMatrix4fv(matrixLoc, 1, false, matrix, 0)
+            positions.position(0)
+            GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, positions)
+            GLES20.glEnableVertexAttribArray(posLoc)
+            texCoords.position(0)
+            GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 0, texCoords)
+            GLES20.glEnableVertexAttribArray(texLoc)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDisableVertexAttribArray(posLoc)
+            GLES20.glDisableVertexAttribArray(texLoc)
+            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
+            val pixels = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+            val error = GLES20.glGetError()
+            if (error != GLES20.GL_NO_ERROR) {
+                throw IllegalStateException("glReadPixels 出错：${Integer.toHexString(error)}")
+            }
+            pixels.position(0)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(pixels)
+            bitmap.setHasAlpha(false)
+            return bitmap
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (fboNames[0] != 0) GLES20.glDeleteFramebuffers(1, fboNames, 0)
+            if (texNames[0] != 0) GLES20.glDeleteTextures(1, texNames, 0)
+        }
+    }
+
+    /** 释放占位 Surface 和 GL 资源；可重复调用，任意线程。 */
+    fun release() {
+        if (closed) return
+        closed = true
+        val latch = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                releaseGl()
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (posted) latch.await(RELEASE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        thread.quitSafely()
+    }
+
+    private fun releaseGl() {
+        try {
+            placeholderSurface?.release()
+        } catch (e: RuntimeException) {
+            // 已经释放了也没关系。
+        }
+        placeholderSurface = null
+        try {
+            surfaceTexture?.setOnFrameAvailableListener(null)
+        } catch (e: RuntimeException) {
+            // 忽略。
+        }
+        try {
+            surfaceTexture?.release()
+        } catch (e: RuntimeException) {
+            // 忽略。
+        }
+        surfaceTexture = null
+        if (glReady) {
+            if (textureName != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(textureName), 0)
+                textureName = 0
+            }
+            if (program != 0) {
+                GLES20.glDeleteProgram(program)
+                program = 0
+            }
+        }
+        val display = eglDisplay
+        if (display != null && display != EGL14.EGL_NO_DISPLAY) {
+            if (eglContext != null && eglSurface != null) {
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            eglSurface?.let {
+                if (it != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, it)
+            }
+            eglContext?.let {
+                if (it != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, it)
+            }
+            EGL14.eglTerminate(display)
+        }
+        eglSurface = null
+        eglContext = null
+        eglDisplay = null
+        glReady = false
+        hasFrame = false
+    }
+
+    private companion object {
+        const val TAG = "OpenHC-PlaceholderGL"
+        const val INIT_TIMEOUT_MS = 3000L
+        const val SNAPSHOT_TIMEOUT_MS = 2000L
+        const val RELEASE_TIMEOUT_MS = 2000L
+
+        const val VERTEX_SHADER = """
+            attribute vec4 aPos;
+            attribute vec2 aTexCoord;
+            uniform mat4 uSTMatrix;
+            varying vec2 vTex;
+            void main() {
+                // 上下翻转画：glReadPixels 第一行对应 FBO 最下面一行，翻过来后正好是画面顶行，位图不用再倒行。
+                gl_Position = vec4(aPos.x, -aPos.y, 0.0, 1.0);
+                vTex = (uSTMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+            }
+        """
+
+        const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES sTexture;
+            varying vec2 vTex;
+            void main() {
+                gl_FragColor = vec4(texture2D(sTexture, vTex).rgb, 1.0);
+            }
+        """
+
+        fun floatBufferOf(vararg values: Float): FloatBuffer {
+            val buffer = ByteBuffer.allocateDirect(values.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            buffer.put(values)
+            buffer.position(0)
+            return buffer
+        }
+    }
+}

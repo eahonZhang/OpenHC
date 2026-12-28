@@ -161,9 +161,11 @@ projectionView.onInput = { input ->
   应用按约 2 秒声明（帧率 × 2，限制在协议允许的 30～600 帧）。
 - 送帧不会被解码器卡住：一时没有空闲输入缓冲的帧留在解码器的缓存里，拿到缓冲后按顺序补送，不丢。
   输出换到新的视图 Surface 后（切后台再回来、视图重建），解码器自己重放缓存、画出最后一帧，手机画面不变、
-  不发新帧时也不会黑屏；接 Surface 的方式不用变。切走期间解码器在 RGBA 占位 Surface 上继续解码并留着最近一帧，
-  切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，可以像 `DockOverlayProjectionView` 那样先盖上去，
-  等新画面真的上屏再撤，不用等重放完成（占位退回私有格式或还没出帧时返回 null）。
+  不发新帧时也不会黑屏；接 Surface 的方式不用变。切走期间解码器在占位 Surface 上继续解码并留着最近一帧：
+  占位用离屏 GL 抓帧（`PlaceholderGrabber`：SurfaceTexture + 独立 EGL 上下文，帧照样画到 Surface 上，
+  不受解码器输出私有颜色格式影响），切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，
+  可以像 `DockOverlayProjectionView` 那样先盖上去，等新画面真的上屏再撤，不用等重放完成
+  （GL 占位建不了会退回私有格式 ImageReader，这时没有快照；还没出过帧或抓帧失败也返回 null）。
 - **上屏节拍**（默认开，`VideoDecoder.Options.framePacing`，运行中可以改 `decoder.framePacing`）：系统合成器每次刷新
   只取一帧，同一次刷新之前到了两帧，前一帧就被挤掉、不显示。帧率接近刷新率、到达时刻有抖动时这很常见
   （平板真机 60 帧时「上屏」只有 44～49，30 帧时几乎不少）。开了以后多数帧照样马上送，和上一帧挤进同一次刷新的
