@@ -22,12 +22,12 @@ import java.util.concurrent.TimeUnit
 /**
  * 占位输出的离屏 GL 抓帧：解码器不把帧送显时，照样画到一个 [SurfaceTexture] 上（和正常投屏走同一条
  * Surface 输出路径，不受解码器输出私有颜色格式影响），自己用独立的 EGL 上下文把最新一帧画到 FBO 再读成位图。
- * 切回投屏前调 [takeSnapshot] 拿最后一帧盖在视图上，新画面出来就撤掉。
+ * 切回投屏前调 [takeSnapshotAsync] 拿最后一帧盖在视图上，新画面出来就撤掉。
  *
  * 线程：构造时起一个自己的 HandlerThread（带 EGL 上下文，一直 current）。SurfaceTexture 的帧回调、
- * updateTexImage 和抓帧都在这条线程上串行执行；[takeSnapshot] 同步等结果（任意线程），失败或超时返回 null。
+ * updateTexImage 和抓帧都在这条线程上串行执行；[takeSnapshotAsync] 不阻塞调用线程，抓完后在这条线程上回调。
  * FBO、抓帧纹理、读回缓冲和位图都跨次复用，避免每取一次快照临时分配约 15MB。
- * 用完调 [release] 释放 Surface、SurfaceTexture 和 EGL 资源。
+ * 用完调 [release] 释放 Surface、SurfaceTexture 和 EGL 资源；只销毁自己的上下文，不终止共享的默认 EGL display。
  */
 internal class PlaceholderGrabber(private val width: Int, private val height: Int) {
 
@@ -82,6 +82,8 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         val posted = handler.post {
             try {
                 initGl()
+                // 构造已经超时放弃（closed）但初始化晚到并成功了：把刚建好的 GL 资源收掉，别泄漏。
+                if (closed) releaseGl()
             } catch (t: Throwable) {
                 failure = t
                 releaseGl()
@@ -229,31 +231,28 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
     }
 
     /**
-     * 把当前纹理画到 FBO 再读成位图；还没收到过帧、或者不在 GL 状态时返回 null。
+     * 异步抓帧：把抓帧任务排到 GL 线程并立刻返回 true，完成后在 GL 线程回调结果（还没收到过帧、
+     * 不在 GL 状态、出错或期间已关闭都给 null）。已关闭或任务没排上时直接返回 false、不回调，
+     * 调用方可以马上走正常路径。不阻塞调用线程，也不等 GL 线程。
      * [reusePrevious] 为 true 时直接覆盖上一次返回的位图（调用方要保证那一张已经不再使用，且同一时间只有
-     * 一个调用方），省掉一次约 8MB 的位图分配。
+     * 一个请求在途），省掉一次约 8MB 的位图分配。
      */
-    fun takeSnapshot(reusePrevious: Boolean = false): Bitmap? {
-        if (closed) return null
-        var bitmap: Bitmap? = null
-        var failure: Throwable? = null
-        val latch = CountDownLatch(1)
+    fun takeSnapshotAsync(reusePrevious: Boolean = false, callback: (Bitmap?) -> Unit): Boolean {
+        if (closed) return false
         val posted = handler.post {
-            try {
-                bitmap = renderSnapshot(reusePrevious)
-            } catch (t: Throwable) {
-                failure = t
-            } finally {
-                latch.countDown()
+            if (closed) {
+                callback(null)
+                return@post
             }
+            val bitmap = try {
+                renderSnapshot(reusePrevious)
+            } catch (t: Throwable) {
+                Log.w(TAG, "取占位快照失败：${t.message ?: t.javaClass.simpleName}")
+                null
+            }
+            callback(if (closed) null else bitmap)
         }
-        if (!posted) return null
-        if (!latch.await(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-            Log.w(TAG, "取占位快照超时（${SNAPSHOT_TIMEOUT_MS}ms）")
-            return null
-        }
-        failure?.let { Log.w(TAG, "取占位快照失败：${it.message ?: it.javaClass.simpleName}") }
-        return bitmap
+        return posted
     }
 
     /** 第一次抓帧时建好 FBO、离屏纹理和读回缓冲；尺寸固定，之后一直复用。 */
@@ -440,7 +439,9 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
             eglContext?.let {
                 if (it != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, it)
             }
-            EGL14.eglTerminate(display)
+            // 不能调 eglTerminate：默认 display 可能和视图的 GLSurfaceView、别的抓帧器共用，
+            // 按 EGL 规范会把那个 display 上的所有上下文都销毁掉；只解绑本线程的 EGL 状态即可。
+            EGL14.eglReleaseThread()
         }
         eglSurface = null
         eglContext = null
@@ -456,7 +457,6 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
     private companion object {
         const val TAG = "OpenHC-PlaceholderGL"
         const val INIT_TIMEOUT_MS = 3000L
-        const val SNAPSHOT_TIMEOUT_MS = 2000L
         const val RELEASE_TIMEOUT_MS = 2000L
 
         const val VERTEX_SHADER = """

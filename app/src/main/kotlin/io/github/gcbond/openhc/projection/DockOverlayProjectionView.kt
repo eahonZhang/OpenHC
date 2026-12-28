@@ -126,20 +126,21 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 快照那一帧的 Dock 裁剪比例：跟位图自己的尺寸算，不随当前视频尺寸变化（重连时视频尺寸会先变 0）。 */
     private var snapshotCropFraction = 0f
 
-    /** 当前快照是否按"填满悬浮框、居中裁剪"显示（画布重连过渡期，旧画布比例和框对不上时用，免得上下黑边）。 */
-    @Volatile
-    private var snapshotFill = false
+    /** 快照的填满裁剪要求与当前显示方式：画布重连过渡期旧画布比例和框对不上时按填满裁剪显示。主线程状态。 */
+    private val snapshotFill = SnapshotFillState()
 
-    /** 期望的快照显示方式：绑定解码器时定，同一解码器重绑也会更新；取到快照或已有快照时同步到 [snapshotFill]。 */
-    @Volatile
-    private var snapshotFillRequest = false
+    /** 异步取占位快照的在途请求：过期回调或超时据此丢弃，不误显示旧位图。主线程读写。 */
+    private val snapshotRequests = SnapshotRequestTracker()
+
+    /** 等异步快照回调的最长等待；超时就不再等，直接绑定画面。主线程用。 */
+    private var snapshotDeadline: Runnable? = null
 
     /** 快照是否正显示着，GL 线程据此决定要不要通知主线程撤。 */
     @Volatile
     private var snapshotActive = false
 
     /**
-     * 快照代次：每次显示或撤掉快照加一。GL 线程画完新帧时记下当时那一代，主线程只撤同一代，
+     * 快照代次：每次显示或撤掉快照加一。GL 线程画新帧时记下当时那一代，主线程只撤同一代，
      * 避免晚到的通知误撤期间刚换上的新快照。主线程写，GL 线程读。
      */
     @Volatile
@@ -167,20 +168,20 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         }
         if (decoder === attachedDecoder) {
             // 同一个解码器重复绑定：不重取快照，但填满裁剪的要求可能变了（例如刚进入画布重连过渡期），
-            // 记下新要求；已经有快照显示时就地换显示方式，不用等下次取帧。
+            // 记下新要求；已经有快照显示时就地换显示方式，还在等快照时回调会按新要求显示。
             if (decoder != null) applySnapshotFillRequest(fillSnapshot)
             return
         }
         val old = attachedDecoder
         attachedDecoder = decoder
-        snapshotFillRequest = fillSnapshot
-        // 换解码器（按新画布重连后接上）就撤掉旧快照：旧画布的快照不留给新解码器，新解码器要是还在
-        // 占位输出上就重新取一张，否则等它自己的第一帧上屏。
+        // 换解码器（按新画布重连后接上）就撤掉旧快照和在途的快照请求：旧画布的快照不留给新解码器，
+        // 新解码器要是还在占位输出上就异步取一张，取到了再切输出。
         if (old != null) clearSnapshot("换了解码器")
         if (decoder == null) {
             clearSnapshot("解绑解码器")
         } else {
-            tryShowPlaceholderSnapshot(decoder)
+            snapshotFill.updateRequest(fillSnapshot)
+            requestPlaceholderSnapshot(decoder)
         }
         // 已经给过 Surface 才需要解绑；还没建好 GL 画面时别去动别人的输出。
         if (old != null && decoderSurface != null) old.setSurface(null)
@@ -297,33 +298,91 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     }
 
     /**
-     * 把视图 Surface 交给解码器。解码器还在占位 Surface 上解码时（切走又切回来），先把占位解出来的
-     * 最后一帧取成快照盖在画面上，等新画面真的上屏（[Renderer.onDrawFrame] 收到帧）再撤，免得等重放那段时间黑屏。
-     * 已经显示着快照就不重复抓帧（绑定解码器或推倒重来时会多次走到这里）。
+     * 把视图 Surface 交给解码器。解码器还在占位 Surface 上解码时（切走又切回来），先异步取占位解出来的
+     * 最后一帧做快照，等快照回来盖在画面上再切输出；新画面真的上屏（[Renderer.onDrawFrame]）后再撤，免得等重放那段时间黑屏。
+     * 已经有快照显示、或解码器没停在可抓帧的占位上时直接切 Surface。
      */
     private fun setDecoderSurface(decoder: VideoDecoder, surface: Surface) {
-        tryShowPlaceholderSnapshot(decoder)
+        // 有异步请求在途时先不切输出：输出一切走占位就会被释放，还没抓到的快照就没了；回调或超时后再绑。
+        if (requestPlaceholderSnapshot(decoder)) return
         decoder.setSurface(surface)
     }
 
-    /** 还没有快照、且解码器正停在占位 Surface 上时，取占位最后一帧盖上；已有快照或取不到时返回 false。 */
-    private fun tryShowPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
-        if (snapshotActive) return true
-        // 走到这里说明视图上没显示快照（snapshotBitmap 已在撤快照时清空），上一次的位图可以复用。
-        val snapshot = decoder.takePlaceholderSnapshot(reusePrevious = true) ?: return false
-        snapshotFill = snapshotFillRequest
-        showSnapshot(snapshot)
+    /**
+     * 视图上没有快照、也没有在途请求时，向解码器发一次异步快照请求。
+     * 返回 true 表示当前有请求在途、Surface 要等回调（或超时）后再绑；返回 false 表示不用等，可以立刻绑 Surface。
+     * 主线程调用。
+     */
+    private fun requestPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
+        if (snapshotActive) return false
+        if (snapshotRequests.hasPending) return true
+        val requestId = snapshotRequests.begin()
+        // 走到这里视图上没显示快照（snapshotBitmap 已在撤快照时清空），上一次的位图可以复用。
+        val accepted = decoder.takePlaceholderSnapshotAsync(reusePrevious = true) { bitmap ->
+            // 回调在抓帧线程，转主线程；requestId 过期（换了请求/取消）时会被忽略。
+            mainHandler.post { onPlaceholderSnapshot(requestId, decoder, bitmap) }
+        }
+        if (!accepted) {
+            snapshotRequests.cancel()
+            return false
+        }
+        scheduleSnapshotDeadline(requestId, decoder)
         return true
+    }
+
+    /** 异步快照回调（主线程）：成功就盖上快照，然后（不管成功、失败还是过期）把当前 Surface 交给解码器。 */
+    private fun onPlaceholderSnapshot(requestId: Int, decoder: VideoDecoder, bitmap: Bitmap?) {
+        if (!snapshotRequests.complete(requestId)) return
+        cancelSnapshotDeadline()
+        if (attachedDecoder !== decoder) return
+        if (bitmap != null && !snapshotActive) showSnapshot(bitmap)
+        bindCurrentSurface(decoder)
+    }
+
+    /** 等快照太久（抓帧线程卡住等）：不再等，直接绑 Surface 恢复正常出图；晚到的回调按过期丢弃。 */
+    private fun scheduleSnapshotDeadline(requestId: Int, decoder: VideoDecoder) {
+        cancelSnapshotDeadline()
+        val run = Runnable {
+            snapshotDeadline = null
+            if (!snapshotRequests.complete(requestId)) return@Runnable
+            Log.w(TAG, "等占位最后一帧快照超时（${SNAPSHOT_DEADLINE_MS}ms），不再等，直接绑定画面")
+            bindCurrentSurface(decoder)
+        }
+        snapshotDeadline = run
+        mainHandler.postDelayed(run, SNAPSHOT_DEADLINE_MS)
+    }
+
+    private fun cancelSnapshotDeadline() {
+        snapshotDeadline?.let { mainHandler.removeCallbacks(it) }
+        snapshotDeadline = null
+    }
+
+    /** 把当前视图 Surface 交给解码器（异步快照结束后，或不需要等快照时）。主线程。 */
+    private fun bindCurrentSurface(decoder: VideoDecoder) {
+        if (attachedDecoder !== decoder) return
+        val surface = decoderSurface ?: return
+        if (!surface.isValid) return
+        decoder.setSurface(surface)
     }
 
     /** 同一个解码器重新绑定时更新快照显示方式；已经有快照正显示着就立刻按新方式重画。主线程。 */
     private fun applySnapshotFillRequest(fillSnapshot: Boolean) {
-        if (snapshotFillRequest == fillSnapshot) return
-        snapshotFillRequest = fillSnapshot
-        if (!snapshotActive || snapshotBitmap == null) return
-        snapshotFill = fillSnapshot
+        val changed = snapshotFill.updateRequest(fillSnapshot)
+        if (!changed) return
         snapshotView.invalidate()
-        Log.i(TAG, "快照显示方式改为${if (fillSnapshot) "填满裁剪" else "等比"}（同一解码器重新绑定）")
+        Log.i(TAG, "快照显示方式改为${if (snapshotFill.active) "填满裁剪" else "等比"}（同一解码器重新绑定）")
+    }
+
+    /**
+     * 画布重连结束：后续取的快照不再按填满裁剪显示（正在显示的旧快照保持当前方式直到新画面撤掉）。
+     * 主线程调用；悬浮服务在画布重连结束或取消时调。
+     */
+    fun endSnapshotFillTransition() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { endSnapshotFillTransition() }
+            return
+        }
+        snapshotFill.finishTransition()
     }
 
     private fun showSnapshot(bitmap: Bitmap) {
@@ -331,6 +390,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             mainHandler.post { showSnapshot(bitmap) }
             return
         }
+        val fill = snapshotFill.show()
         snapshotBitmap = bitmap
         snapshotCropFraction = DockCrop.fraction(
             bitmap.width,
@@ -342,19 +402,23 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         snapshotActive = true
         snapshotView.visibility = View.VISIBLE
         snapshotView.invalidate()
-        val how = if (snapshotFill) "（画布重连中，填满裁剪显示）" else ""
+        val how = if (fill) "（画布重连中，填满裁剪显示）" else ""
         Log.i(TAG, "切回前先顶上占位最后一帧快照：${bitmap.width}x${bitmap.height}$how")
     }
 
-    private fun clearSnapshot(reason: String) {
+    private fun clearSnapshot(reason: String, resetFill: Boolean = true) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { clearSnapshot(reason) }
+            mainHandler.post { clearSnapshot(reason, resetFill) }
             return
         }
+        if (snapshotRequests.hasPending) {
+            snapshotRequests.cancel()
+            cancelSnapshotDeadline()
+        }
+        snapshotFill.clear(resetFill)
         if (!snapshotActive) return
         snapshotActive = false
         snapshotGeneration++
-        snapshotFill = false
         snapshotBitmap = null
         snapshotCropFraction = 0f
         snapshotView.visibility = View.GONE
@@ -395,7 +459,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             mainHandler.post { onGlSurfaceGone(surface, surfaceTexture) }
             return
         }
-        clearSnapshot("GL Surface 已销毁")
+        clearSnapshot("GL Surface 已销毁", resetFill = false)
         // 解码器 setSurface(null) 返回时已经不再往这个 Surface 上画，之后再释放。
         if (decoderSurface === surface) {
             decoderSurface = null
@@ -432,7 +496,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 bitmapHeight = bitmap.height,
                 cropLeftFraction = snapshotCropFraction,
                 showDock = showDock && dockOverlayAlpha > 0f,
-                fill = snapshotFill,
+                fill = snapshotFill.active,
             ) ?: return
             paint.alpha = 255
             drawBox(canvas, bitmap, placement.contentSource, placement.contentDest)
@@ -466,6 +530,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         private var glSurface: Surface? = null
         private var hasFrame = false
         private var cachedViewport: VideoViewport? = null
+        private val frameGate = SnapshotFrameGate()
         private val stMatrix = FloatArray(16)
         private val vertices: FloatBuffer = ByteBuffer.allocateDirect(VERTEX_BYTES).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
 
@@ -501,6 +566,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 glSurface = surface
                 hasFrame = false
                 frameAvailable = false
+                frameGate.reset()
                 cachedViewport = null
             }
             onGlSurfaceReady(surface)
@@ -522,6 +588,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             surfaceTexture = null
             glSurface = null
             hasFrame = false
+            frameGate.reset()
             if (texture != null) runCatching { texture.setOnFrameAvailableListener(null) }
             if (texture != null && surface != null) surface to texture else null
         }
@@ -540,14 +607,14 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 GLES20.glViewport(0, 0, viewWidth, viewHeight)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 val fresh = frameAvailable.also { frameAvailable = false }
-                var drawnGeneration = -1
                 if (fresh) {
                     try {
                         texture.updateTexImage()
                         texture.getTransformMatrix(stMatrix)
                         hasFrame = true
-                        // 记下消费这一帧时快照是哪一代；此刻还不撤，等真正画到屏幕上再撤。
-                        if (snapshotActive) drawnGeneration = snapshotGeneration
+                        // 记下消费这一帧时快照是哪一代；此刻还不撤，等这一帧真正画完再撤。
+                        // 下面如果因为着色器/视频尺寸没就绪提前返回，代次会留着，下次画完再撤。
+                        frameGate.onFrameConsumed(snapshotGeneration, snapshotActive)
                     } catch (e: RuntimeException) {
                         Log.w(TAG, "更新视频纹理失败：${e.message}")
                     }
@@ -601,9 +668,10 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                     )
                     GLES20.glDisable(GLES20.GL_BLEND)
                 }
-                // 新帧真的画到屏幕上了才撤快照：上面因为着色器没建好、视频尺寸还是 0 提前返回时保留快照，免得又黑屏。
-                if (drawnGeneration >= 0) {
-                    val generation = drawnGeneration
+                // 这一帧真的画到屏幕上了才撤快照：上面因为着色器没建好、视频尺寸还是 0 提前返回时，
+                // 待撤代次留在 frameGate 里，等之后画完再撤，免得快照永远撤不掉。
+                val generation = frameGate.onFrameDrawn()
+                if (generation >= 0) {
                     // GLSurfaceView 在 onDrawFrame 返回之后才调 eglSwapBuffers：立刻撤可能比新帧先消失而闪一帧，
                     // 排到主线程下一帧再撤。
                     mainHandler.post {
@@ -705,6 +773,9 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
         /** 按下点在画面外、离画面边缘不超过这个距离时仍然接受（钳到边缘），方便从边缘滑入的手势。 */
         const val EDGE_SLOP_DP = 24f
+
+        /** 异步等占位快照的最长时间；正常抓帧几十毫秒，超时就直接绑定画面，不再等。 */
+        const val SNAPSHOT_DEADLINE_MS = 500L
 
         const val VERTEX_STRIDE_BYTES = 4 * 4
         const val VERTEX_BYTES = 4 * VERTEX_STRIDE_BYTES

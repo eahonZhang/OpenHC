@@ -364,6 +364,7 @@ class FloatingProjectionService : Service() {
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
+                projectionView?.endSnapshotFillTransition()
                 waitingText?.text = getString(R.string.floating_waiting)
                 syncProjectionToCanvas()
             } else if (switchingSpec != FloatingCanvas.current && FloatingCanvas.current != null && canvasSwitchRetries < MAX_CANVAS_SWITCH_RETRIES) {
@@ -384,6 +385,7 @@ class FloatingProjectionService : Service() {
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
+                projectionView?.endSnapshotFillTransition()
                 waitingText?.text = getString(R.string.floating_waiting)
                 syncProjectionToCanvas()
             }
@@ -477,6 +479,7 @@ class FloatingProjectionService : Service() {
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
+                projectionView?.endSnapshotFillTransition()
                 waitingText?.text = getString(R.string.floating_waiting)
             }
             // 视频尺寸可能刚更新过，复用旧视频也立刻按当前 Dock 状态刷新浮层显隐，不能等下一次状态变化。
@@ -524,6 +527,7 @@ class FloatingProjectionService : Service() {
             canvasSwitchRetries = 0
             mainHandler.removeCallbacks(timeout)
             canvasSwitchTimeout = null
+            projectionView?.endSnapshotFillTransition()
             FloatingCanvas.current = null
             waitingText?.text = getString(R.string.floating_waiting)
             refresh()
@@ -543,6 +547,7 @@ class FloatingProjectionService : Service() {
         switchingFromAttempt = 0
         canvasSwitchRetries = 0
         canvasSwitchTimeout = null
+        projectionView?.endSnapshotFillTransition()
         if (ui != null && ui.videoWidth > 0 && ui.videoHeight > 0) {
             // 其实新会话已经出画面了，只是没走到“比例匹配”分支：别再等超时把正常投屏停掉，先按当前画面等比显示。
             Log.w(TAG, "按悬浮框比例重连超时，但已有视频 ${ui.videoWidth}x${ui.videoHeight}（第 ${ui.attempt} 次连接），保留悬浮窗并停止等待")

@@ -70,7 +70,7 @@ import kotlin.math.abs
  * - Surface 没了（切后台、视图销毁）：默认把输出切到一个看不见的占位 Surface（setOutputSurface），解码不停、
  *   参考帧不断，Surface 回来时切回去并重放；切不过去才释放解码器、等关键帧。占位优先用离屏 GL 抓帧
  *   （SurfaceTexture + 独立 EGL 上下文，见 [PlaceholderGrabber]），保留最近一帧供切回时做快照
- *   （[takePlaceholderSnapshot]），建不了就退回私有格式 ImageReader。
+ *   （[takePlaceholderSnapshotAsync]），建不了就退回私有格式 ImageReader。
  *
  * 释放解码器一律 stop + release，异常都接住；[close] 之后不再持有任何 MediaCodec。
  *
@@ -433,31 +433,31 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 切回投屏前调用：输出还在占位 Surface 上时，把占位解出来的最后一帧抓成位图，给视图先顶上，
-     * 免得等重放（或者等手机新帧）的那段时间黑屏。任意线程；没有可用帧时返回 null（不在占位输出、
-     * 占位退回了私有格式、还没出过帧、抓帧失败）。
+     * 切回投屏前异步取占位最后一帧：输出还在占位 Surface 上、且用的是可抓帧的 GL 占位时，把抓帧任务
+     * 排到抓帧线程并返回 true，抓完在抓帧线程回调（成功给位图，抓帧失败、期间输出切走或已关闭给 null）。
+     * 没有可抓的（不在占位输出、占位退回了私有格式、已关闭）立即返回 false，不回调。
+     * 不持锁、不阻塞调用线程，主线程可以直接调。
      *
      * [reusePrevious] 为 true 表示调用方已经不再显示上一次返回的位图，本次直接覆盖那一张（省掉一次约 8MB 的
-     * 分配）；同一时间只能有一个调用方用它，默认每次给新的位图。
+     * 分配）；同一时间只能有一个请求在途，默认每次给新的位图。
      */
-    fun takePlaceholderSnapshot(reusePrevious: Boolean = false): Bitmap? {
-        // 锁里只取抓帧器引用：抓帧要等 GL 线程最多 2 秒，拿锁等会连带卡住解码线程和主线程。
+    fun takePlaceholderSnapshotAsync(reusePrevious: Boolean = false, callback: (Bitmap?) -> Unit): Boolean {
+        // 锁里只取抓帧器引用：抓帧在抓帧线程上做，这里不等它，也不拖住主线程或解码线程。
         val grabber = lock.withLock {
-            if (closed || !outputOnPlaceholder) return null
-            placeholderGrabber ?: return null
+            if (closed || !outputOnPlaceholder) return false
+            placeholderGrabber ?: return false
         }
         val start = SystemClock.elapsedRealtime()
-        val bitmap = try {
-            grabber.takeSnapshot(reusePrevious) ?: return null
-        } catch (e: RuntimeException) {
-            Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
-            return null
+        return grabber.takeSnapshotAsync(reusePrevious) { bitmap ->
+            // 抓帧期间输出可能已经切走、占位被释放；这一帧就不给视图了。校验在锁外回调。
+            val stillCurrent = lock.withLock { !closed && outputOnPlaceholder && placeholderGrabber === grabber }
+            if (!stillCurrent || bitmap == null) {
+                callback(null)
+            } else {
+                Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}，用时 ${SystemClock.elapsedRealtime() - start}ms")
+                callback(bitmap)
+            }
         }
-        // 抓帧期间输出可能已经切走、占位被释放，这一帧就不给视图了。
-        val stillCurrent = lock.withLock { !closed && outputOnPlaceholder && placeholderGrabber === grabber }
-        if (!stillCurrent) return null
-        Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}，用时 ${SystemClock.elapsedRealtime() - start}ms")
-        return bitmap
     }
 
     /** HiSight 视频回调：在调用 feedVideo 的线程上同步执行，帧数据只在回调期间有效。 */
@@ -1116,7 +1116,7 @@ class VideoDecoder @JvmOverloads constructor(
     /**
      * 占位 Surface：在它上面时出帧不送显，解码器只是照常解码、维持参考帧。优先用离屏 GL 抓帧
      * （[PlaceholderGrabber]：解码器把帧画到 SurfaceTexture，不依赖输出颜色格式），切回投屏时可以抓最后一帧做快照
-     * （见 [takePlaceholderSnapshot]）；建不了 EGL/SurfaceTexture 就退回私有格式的 ImageReader，帧取出来直接丢掉。
+     * （见 [takePlaceholderSnapshotAsync]）；建不了 EGL/SurfaceTexture 就退回私有格式的 ImageReader，帧取出来直接丢掉。
      */
     private fun placeholderLocked(width: Int, height: Int, allowSnapshot: Boolean = true): Surface? {
         placeholder?.let {

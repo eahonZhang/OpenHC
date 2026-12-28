@@ -69,7 +69,9 @@ object FloatingCanvas {
         var dockPx = DockCrop.dockPixels(screen.width, screen.height, screen, uiScalePercent)
         var w = 0.0
         var h = 0.0
-        repeat(6) {
+        var round = 0
+        while (round < 6) {
+            round++
             if (boxAspect >= 1.0) {
                 // 横向框：可见高度先占满短边，宽度 = 可见宽 + Dock。
                 h = shortSide
@@ -91,7 +93,7 @@ object FloatingCanvas {
             val nextPx = DockCrop.dockPixels(even(w), even(h), screen, uiScalePercent)
             if (abs(nextPx - dockPx) < 0.01f) {
                 dockPx = nextPx
-                return@repeat
+                break
             }
             dockPx = nextPx
         }

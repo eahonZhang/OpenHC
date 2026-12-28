@@ -164,14 +164,15 @@ projectionView.onInput = { input ->
   不发新帧时也不会黑屏；接 Surface 的方式不用变。切走期间解码器在占位 Surface 上继续解码并留着最近一帧：
   占位用离屏 GL 抓帧（`PlaceholderGrabber`：SurfaceTexture + 独立 EGL 上下文，帧照样画到 Surface 上，
   不受解码器输出私有颜色格式影响），正常投屏时解码器就按当前分辨率在后台预建一颗备着，切到占位时直接用，
-  不在锁里等 GL 初始化；取快照也在锁外等 GL 线程，不卡住送帧和解码线程；占位和预建抓帧器的释放走
-  `releaseAsync()` 异步执行，同样不在解码器锁里等 GL 线程退出。抓帧用的 FBO、读回缓冲和位图跨次
-  复用（`takePlaceholderSnapshot(reusePrevious = true)` 时覆盖上一次的位图），不会每切一次就临时分配十几 MB。
-  切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，
-  可以像 `DockOverlayProjectionView` 那样先盖上去，等新画面真的上屏再撤，不用等重放完成
-  （GL 占位建不了会退回私有格式 ImageReader，这时没有快照；还没出过帧或抓帧失败也返回 null）。
-  悬浮窗在绑定解码器时就先取快照盖上（不等 GL Surface 建好），GL 就绪交还输出时已显示快照就不重复抓帧；
-  按新画布重连过渡期旧快照比例和悬浮框对不上时按填满裁剪显示；换解码器时撤掉旧快照，新画面真的上屏再撤。
+  不在锁里等 GL 初始化；取快照改成异步预取（`takePlaceholderSnapshotAsync`）：把抓帧任务排到抓帧线程、
+  抓完在抓帧线程回调，不持锁也不阻塞主线程、送帧和解码线程；占位和预建抓帧器的释放走 `releaseAsync()`
+  异步执行，同样不在解码器锁里等 GL 线程退出。抓帧用的 FBO、读回缓冲和位图跨次复用
+  （`takePlaceholderSnapshotAsync(reusePrevious = true)` 时覆盖上一次的位图），不会每切一次就临时分配十几 MB。
+  切回前调 `decoder.takePlaceholderSnapshotAsync()`：有可抓的占位时返回 true，抓完回调位图（失败/已切走给 null）；
+  不在占位输出、占位退回了私有格式或已关闭时立即返回 false、不回调。可以像 `DockOverlayProjectionView` 那样
+  先盖上去，等新画面真的上屏再撤，不用等重放完成。
+  悬浮窗在绑定解码器时就发起快照请求，等回调回来盖上再切输出（超时就不再等，直接绑画面），不等 GL Surface 建好；
+  按新画布重连过渡期旧快照比例和悬浮框对不上时按填满裁剪显示，重连结束或撤快照后复位该要求；换解码器时撤掉旧快照，新画面真的上屏再撤。
 - **上屏节拍**（默认开，`VideoDecoder.Options.framePacing`，运行中可以改 `decoder.framePacing`）：系统合成器每次刷新
   只取一帧，同一次刷新之前到了两帧，前一帧就被挤掉、不显示。帧率接近刷新率、到达时刻有抖动时这很常见
   （平板真机 60 帧时「上屏」只有 44～49，30 帧时几乎不少）。开了以后多数帧照样马上送，和上一帧挤进同一次刷新的
