@@ -438,7 +438,9 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
             return slot.soundStoppedAt?.let { it + MEDIA_IDLE_MILLIS }
         }
         if (slot.sounding > 0) return slot.phoneAbandonedAt?.let { it + TRANSIENT_FORCE_MILLIS }
-        val quietSince = slot.soundStoppedAt ?: slot.requestedAt
+        // 这次申请之前就停的声音不算进等待时间：上一次播报可能在很久以前，静音期早过了等待时限，
+        // 手机现在再要焦点（还没出声）时不能刚拿到就放掉。从「这次申请」和「这次申请之后停声」里取较晚的。
+        val quietSince = maxOf(slot.soundStoppedAt ?: slot.requestedAt, slot.requestedAt)
         return quietSince + if (slot.phoneWants) TRANSIENT_WAIT_MILLIS else TRANSIENT_HOLD_MILLIS
     }
 
