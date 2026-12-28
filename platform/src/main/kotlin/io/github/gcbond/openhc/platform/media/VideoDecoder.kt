@@ -519,6 +519,8 @@ class VideoDecoder @JvmOverloads constructor(
             if (closed) return
             closed = true
             teardownLocked(null)
+            // teardown 只收当前占位、保留后台预建；关闭时把预建抓帧器也一并释放，别留 GL 线程。
+            closePlaceholderLocked()
             cache.release()
             viewSurface = null
         }
@@ -1058,7 +1060,9 @@ class VideoDecoder @JvmOverloads constructor(
         flushing = false
         freeInputs.clear()
         if (c != null) releaseQuietly(c)
-        closePlaceholderLocked()
+        // 解码器重建（格式变化、卡死恢复等）时只收当前占位，同尺寸的后台预建留给下一次配置复用；
+        // 彻底清理（关闭解码器、占位尺寸变化等）仍走 closePlaceholderLocked。
+        closeActivePlaceholderLocked()
         outputOnPlaceholder = false
         stats.onDecoderReset(now())
         return c
@@ -1335,11 +1339,10 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 只收掉当前正在用的占位（抓帧器或私有格式 ImageReader），后台预建 [warmGrabber] 同尺寸时留着复用，
-     * 尺寸不同才释放。用于切回视图 Surface、解码器重建这类输出离开占位的路径；彻底清理（释放解码器、
-     * 占位重建/尺寸变化等）仍用 [closePlaceholderLocked]。只在锁内调用。
+     * 只收掉当前正在用的占位（抓帧器或私有格式 ImageReader），后台预建 [warmGrabber] 原样保留，
+     * 由后续绑定/创建占位时按尺寸判断复用还是释放。只在锁内调用。
      */
-    private fun closeActivePlaceholderKeepWarmLocked(width: Int, height: Int) {
+    private fun closeActivePlaceholderLocked() {
         placeholderGrabber?.let {
             placeholderGrabber = null
             it.releaseAsync()
@@ -1350,6 +1353,15 @@ class VideoDecoder @JvmOverloads constructor(
         placeholderHeight = 0
         placeholderSnapshottable = false
         placeholderTemporary = false
+    }
+
+    /**
+     * 只收掉当前占位，后台预建 [warmGrabber] 同尺寸时留着复用，尺寸不同才释放。
+     * 用于切回视图 Surface、解码器安装这类输出在视图上的路径；彻底清理（关闭解码器、占位重建/尺寸变化等）
+     * 仍用 [closePlaceholderLocked]。只在锁内调用。
+     */
+    private fun closeActivePlaceholderKeepWarmLocked(width: Int, height: Int) {
+        closeActivePlaceholderLocked()
         warmGrabber?.let {
             if (warmWidth != width || warmHeight != height) {
                 warmGrabber = null
