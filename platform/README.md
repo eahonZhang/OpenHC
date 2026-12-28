@@ -164,7 +164,8 @@ projectionView.onInput = { input ->
   不发新帧时也不会黑屏；接 Surface 的方式不用变。切走期间解码器在占位 Surface 上继续解码并留着最近一帧：
   占位用离屏 GL 抓帧（`PlaceholderGrabber`：SurfaceTexture + 独立 EGL 上下文，帧照样画到 Surface 上，
   不受解码器输出私有颜色格式影响），正常投屏时解码器就按当前分辨率在后台预建一颗备着，切到占位时直接用，
-  不在锁里等 GL 初始化；取快照改成异步预取（`takePlaceholderSnapshotAsync`）：把抓帧任务排到抓帧线程、
+  不在锁里等 GL 初始化；预建还没完成时（例如刚连上就切走）先用私有格式的临时占位顶上，不阻塞主线程，
+  等预建完成后自动撤掉临时占位、把输出切到预建的 GL 占位上；取快照改成异步预取（`takePlaceholderSnapshotAsync`）：把抓帧任务排到抓帧线程、
   抓完在抓帧线程回调，不持锁也不阻塞主线程、送帧和解码线程；占位和预建抓帧器的释放走 `releaseAsync()`
   异步执行，同样不在解码器锁里等 GL 线程退出。抓帧用的 FBO、读回缓冲和位图跨次复用
   （`takePlaceholderSnapshotAsync(reusePrevious = true)` 时覆盖上一次的位图），不会每切一次就临时分配十几 MB。
