@@ -2,7 +2,12 @@ package io.github.gcbond.openhc.projection
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
@@ -13,6 +18,7 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.View
 import android.widget.FrameLayout
 import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.core.hisight.HiSightInput
@@ -28,6 +34,7 @@ import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.roundToInt
 
 /**
  * 悬浮窗的投屏视图：页面（去掉左侧 Dock 的内容）始终等比显示，不裁剪、不拉伸；Dock 栏以半透明浮层叠在页面左侧。
@@ -62,6 +69,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             field = value
             Log.i(TAG, "Dock 浮层：${if (value) "展开（半透明叠在页面左侧）" else "收起（页面不变）"}")
             updateTouchViewport()
+            snapshotView.invalidate()
             renderer.requestRedraw()
         }
 
@@ -112,10 +120,19 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     @Volatile
     private var dockOverlayAlpha = 1f - AppSettings(context).dockOverlayTransparency / 100f
 
+    /** 切回投屏时顶上的占位最后一帧（点透明涂层，不消费触摸），有新画面上屏就撤掉。主线程读写。 */
+    private var snapshotBitmap: Bitmap? = null
+
+    /** 快照是否正显示着，GL 线程据此决定要不要通知主线程撤。 */
+    @Volatile
+    private var snapshotActive = false
+    private val snapshotView = SnapshotView(context)
+
     init {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
         addView(glView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(snapshotView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     /** 现在是否已经绑着解码器。 */
@@ -130,12 +147,13 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         if (decoder === attachedDecoder) return
         val old = attachedDecoder
         attachedDecoder = decoder
+        clearSnapshot("换了解码器")
         // 已经给过 Surface 才需要解绑；还没建好 GL 画面时别去动别人的输出。
         if (old != null && decoderSurface != null) old.setSurface(null)
         val surface = decoderSurface
         if (decoder != null && surface != null && surface.isValid) {
             decoder.setDisplayTiming(DisplayRefreshRate.timingOf(display))
-            decoder.setSurface(surface)
+            setDecoderSurface(decoder, surface)
         }
     }
 
@@ -153,7 +171,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         val surface = decoderSurface ?: return
         if (!surface.isValid) return
         decoder.setDisplayTiming(DisplayRefreshRate.timingOf(display))
-        decoder.setSurface(surface)
+        setDecoderSurface(decoder, surface)
     }
 
     /** 视频画面尺寸（解码器 onVideoSizeChanged 给的）；0 表示还不知道。任意线程。 */
@@ -172,6 +190,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         }
         Log.i(TAG, "setVideoSize ${width}x$height：Dock 裁剪 $dockCropFraction（约 ${(dockCropFraction * width).toInt()}px），浮层 ${if (showDock) "展开" else "收起"}")
         updateTouchViewport()
+        snapshotView.invalidate()
         renderer.requestRedraw()
     }
 
@@ -188,6 +207,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         updateTouchViewport()
+        snapshotView.invalidate()
         renderer.requestRedraw()
     }
 
@@ -221,6 +241,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         deliver(touchMapper.cancel())
+        clearSnapshot("视图移除")
         frameHandler?.removeCallbacksAndMessages(null)
         frameThread?.quitSafely()
         frameHandler = null
@@ -254,6 +275,40 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         for (touch in touches) listener(touch)
     }
 
+    /**
+     * 把视图 Surface 交给解码器。解码器还在占位 Surface 上解码时（切走又切回来），先把占位解出来的
+     * 最后一帧取成快照盖在画面上，等新画面真的上屏（[Renderer.onDrawFrame] 收到帧）再撤，免得等重放那段时间黑屏。
+     */
+    private fun setDecoderSurface(decoder: VideoDecoder, surface: Surface) {
+        val snapshot = decoder.takePlaceholderSnapshot()
+        if (snapshot != null) showSnapshot(snapshot)
+        decoder.setSurface(surface)
+    }
+
+    private fun showSnapshot(bitmap: Bitmap) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showSnapshot(bitmap) }
+            return
+        }
+        snapshotBitmap = bitmap
+        snapshotActive = true
+        snapshotView.visibility = View.VISIBLE
+        snapshotView.invalidate()
+        Log.i(TAG, "切回前先顶上占位最后一帧快照：${bitmap.width}x${bitmap.height}")
+    }
+
+    private fun clearSnapshot(reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { clearSnapshot(reason) }
+            return
+        }
+        if (!snapshotActive) return
+        snapshotActive = false
+        snapshotBitmap = null
+        snapshotView.visibility = View.GONE
+        Log.i(TAG, "撤掉快照（$reason）")
+    }
+
     /** GL 线程建好 SurfaceTexture/Surface：转到主线程交给解码器。 */
     private fun onGlSurfaceReady(surface: Surface) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -261,10 +316,11 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             return
         }
         if (!surface.isValid) return
+        clearSnapshot("GL 画面重建")
         decoderSurface = surface
         val decoder = attachedDecoder ?: return
         decoder.setDisplayTiming(DisplayRefreshRate.timingOf(display))
-        decoder.setSurface(surface)
+        setDecoderSurface(decoder, surface)
         Log.i(TAG, "GL 画面就绪，交给解码器")
     }
 
@@ -277,6 +333,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             mainHandler.post { onGlSurfaceGone(surface, surfaceTexture) }
             return
         }
+        clearSnapshot("GL Surface 已销毁")
         // 解码器 setSurface(null) 返回时已经不再往这个 Surface 上画，之后再释放。
         if (decoderSurface === surface) {
             decoderSurface = null
@@ -285,6 +342,73 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
         runCatching { surface.release() }
         runCatching { surfaceTexture.release() }
+    }
+
+    /**
+     * 切回时的占位快照：按 GL 画视频帧的同一套 [VideoViewport] 规则画最后一帧——内容区裁掉左侧 Dock 等比放，
+     * Dock 收起时只是不画浮层，展开时按透明度叠在左边缘。只负责显示，不消费触摸。
+     */
+    private inner class SnapshotView(context: Context) : View(context) {
+        private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        private val src = Rect()
+        private val dst = RectF()
+
+        init {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val bitmap = snapshotBitmap ?: return
+            val w = width
+            val h = height
+            val vw = videoWidth
+            val vh = videoHeight
+            if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return
+            val viewport = VideoViewport(
+                w,
+                h,
+                vw,
+                vh,
+                cropLeftFraction = dockCropFraction,
+                stretch = false,
+                dockOverlay = showDock,
+            )
+            val sourceLeft = viewport.sourceLeft
+            val sourceWidth = vw - sourceLeft
+            if (sourceWidth <= 0) return
+            // 快照位图和视频尺寸可能有极小的裁剪差，按比例映射源矩形。
+            val sx = bitmap.width.toFloat() / vw
+            val sy = bitmap.height.toFloat() / vh
+            src.set(
+                (sourceLeft * sx).toInt(),
+                0,
+                bitmap.width,
+                bitmap.height,
+            )
+            dst.set(
+                viewport.left.toFloat(),
+                viewport.top.toFloat(),
+                viewport.right.toFloat(),
+                viewport.bottom.toFloat(),
+            )
+            paint.alpha = 255
+            canvas.drawBitmap(bitmap, src, dst, paint)
+            val overlayAlpha = dockOverlayAlpha
+            if (showDock && overlayAlpha > 0f && sourceLeft > 0 && viewport.dockOverlayWidth > 0f) {
+                src.set(0, 0, (sourceLeft * sx).toInt().coerceAtLeast(1), bitmap.height)
+                dst.set(
+                    viewport.left.toFloat(),
+                    viewport.top.toFloat(),
+                    viewport.left + viewport.dockOverlayWidth,
+                    viewport.bottom.toFloat(),
+                )
+                paint.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+                canvas.drawBitmap(bitmap, src, dst, paint)
+            }
+        }
     }
 
     private inner class Renderer : GLSurfaceView.Renderer {
@@ -383,6 +507,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                         texture.updateTexImage()
                         texture.getTransformMatrix(stMatrix)
                         hasFrame = true
+                        if (snapshotActive) mainHandler.post { clearSnapshot("新画面已上屏") }
                     } catch (e: RuntimeException) {
                         Log.w(TAG, "更新视频纹理失败：${e.message}")
                     }
