@@ -1126,15 +1126,12 @@ class VideoDecoder @JvmOverloads constructor(
      *
      * 锁内不构造 [PlaceholderGrabber]（它要等 GL 线程初始化，最长几秒，可能把主线程或送帧线程卡住）：
      * 有同尺寸的后台预建就直接用；预建还没好的先用私有格式临时占位，预建完成后在 [warmPlaceholder] 里自动
-     * 撤掉临时占位、把输出切到预建的 GL 占位上。只有连私有格式占位都建不了时才同步建 GL 占位兜底。
+     * 撤掉临时占位、把输出切到预建的 GL 占位上。预建或替换失败就保持私有格式、不再重试；连私有格式占位也
+     * 建不了时返回 null（解码等关键帧/下次配置再试），不在锁内同步建 GL 占位。
      */
     private fun placeholderLocked(width: Int, height: Int, allowSnapshot: Boolean = true): Surface? {
         placeholder?.let {
-            if (placeholderWidth == width && placeholderHeight == height) {
-                // 临时占位还在等预建：确保后台那颗还在建（之前失败或没排上时补排一次）。
-                if (placeholderTemporary && placeholderGrabber == null) scheduleWarmPlaceholderLocked(width, height)
-                return it
-            }
+            if (placeholderWidth == width && placeholderHeight == height) return it
             // 隐藏期间分辨率变了：旧尺寸的 SurfaceTexture/ImageReader 不能继续用，按新尺寸重建。
             Log.i(TAG, "占位尺寸变了：${placeholderWidth}x$placeholderHeight → ${width}x$height，重建占位")
             closePlaceholderLocked()
@@ -1156,29 +1153,17 @@ class VideoDecoder @JvmOverloads constructor(
                 // 尺寸已经过时（换过解码器）：异步释放，别在锁里等 GL 线程退出。
                 warm.releaseAsync()
             }
-            // 先用私有格式临时占位（不等 GL），后台把 GL 占位建好后再自动替换；建不了才退回同步建 GL。
+            // 先用私有格式临时占位（不等 GL），后台把 GL 占位建好后再自动替换。
             val temporary = createPrivatePlaceholder(width, height, temporary = true)
             if (temporary != null) {
                 Log.i(TAG, "后台预建的离屏 GL 占位还没好，先用私有格式临时占位：${width}x$height")
                 scheduleWarmPlaceholderLocked(width, height)
                 return temporary
             }
-            val grabber = try {
-                PlaceholderGrabber(width, height)
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "建不了 GL 占位（${e.message}），退回私有格式（切回时没有快照）")
-                null
-            }
-            if (grabber != null) {
-                placeholderGrabber = grabber
-                placeholderSnapshottable = true
-                placeholder = grabber.surface
-                placeholderWidth = width
-                placeholderHeight = height
-                placeholderTemporary = false
-                Log.i(TAG, "占位 Surface 用离屏 GL 抓帧：${width}x$height")
-                return placeholder
-            }
+            // 私有格式都建不了也不在锁内同步建 GL 占位（可能要等 GL 线程初始化几秒）：返回 null，
+            // 让解码按没有输出 Surface 处理、等关键帧/下次配置再试。
+            Log.w(TAG, "建不了私有格式临时占位，不在锁内同步建 GL 占位（${width}x$height）")
+            return null
         }
         return createPrivatePlaceholder(width, height)
     }
@@ -1186,6 +1171,7 @@ class VideoDecoder @JvmOverloads constructor(
     /**
      * 后台建一颗同尺寸的 GL 占位备着（[PlaceholderGrabber] 构造要等自己的 GL 线程初始化，放在切到占位的路径里
      * 会卡住锁）。正常投屏时建好备用；占位还是临时私有格式占位时也会建，建好后自动替换临时占位。
+     * 预建或替换失败后不再重试（临时占位当作正式的私有格式占位），直到占位按新尺寸重建或回到视图输出后重新预建。
      * 锁内调用，只在尺寸合法、开启后台解码、且没有 GL 占位时建。
      */
     private fun scheduleWarmPlaceholderLocked(width: Int, height: Int) {
@@ -1240,7 +1226,10 @@ class VideoDecoder @JvmOverloads constructor(
                     adopted = true
                     Log.i(TAG, "后台预建完成，临时占位换成离屏 GL 抓帧：${width}x$height")
                 } else {
-                    Log.w(TAG, "临时占位切不到离屏 GL 抓帧：${width}x$height，继续用私有格式")
+                    Log.w(TAG, "临时占位切不到离屏 GL 抓帧：${width}x$height，继续用私有格式，不再重试")
+                    if (placeholderTemporary && placeholderWidth == width && placeholderHeight == height) {
+                        placeholderTemporary = false
+                    }
                 }
             }
             if (!adopted) {
@@ -1255,8 +1244,8 @@ class VideoDecoder @JvmOverloads constructor(
                 } else {
                     discard = grabber
                     if (failure != null) {
-                        Log.w(TAG, "后台预建 GL 占位失败（${width}x$height）：${failure.message}；临时占位保持私有格式")
-                        // 预建失败就不再等换 GL 了，临时占位就当作正式占位；之后需要时再重新预建。
+                        Log.w(TAG, "后台预建 GL 占位失败（${width}x$height）：${failure.message}；临时占位保持私有格式，不再重试")
+                        // 预建失败就不再等换 GL 了，临时占位就当作正式占位；等占位按新尺寸重建或回到视图输出后再预建。
                         if (placeholderTemporary && placeholderWidth == width && placeholderHeight == height) {
                             placeholderTemporary = false
                         }

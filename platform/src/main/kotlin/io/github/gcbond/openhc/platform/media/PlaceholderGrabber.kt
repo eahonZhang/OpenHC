@@ -66,12 +66,13 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
     private var placeholderSurface: Surface? = null
     private var hasFrame = false
 
-    // 抓帧资源跨次复用：FBO、离屏纹理、读回用的 direct buffer 和（调用方允许时）上一次的位图，
-    // 避免每取一次快照就临时分配约 15MB。
+    // 抓帧资源跨次复用：FBO、离屏纹理、读回用的 direct buffer 和两张轮换的位图（调用方允许时覆盖上一张
+    // 之前那张，不碰最近一次交出去的位图，渲染线程可能还在画它），避免每取一次快照就临时分配约 15MB。
     private var fboName = 0
     private var fboTextureName = 0
     private var pixelBuffer: ByteBuffer? = null
-    private var cachedBitmap: Bitmap? = null
+    private var lastBitmap: Bitmap? = null
+    private var spareBitmap: Bitmap? = null
 
     val surface: Surface
         get() = placeholderSurface ?: throw IllegalStateException("占位 Surface 还没就绪")
@@ -234,8 +235,9 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
      * 异步抓帧：把抓帧任务排到 GL 线程并立刻返回 true，完成后在 GL 线程回调结果（还没收到过帧、
      * 不在 GL 状态、出错或期间已关闭都给 null）。已关闭或任务没排上时直接返回 false、不回调，
      * 调用方可以马上走正常路径。不阻塞调用线程，也不等 GL 线程。
-     * [reusePrevious] 为 true 时直接覆盖上一次返回的位图（调用方要保证那一张已经不再使用，且同一时间只有
-     * 一个请求在途），省掉一次约 8MB 的位图分配。
+     * [reusePrevious] 为 true 时用两张位图轮换：覆盖的是上上次返回的那张，最近一次返回的位图原样保留，
+     * 免得调用方撤掉快照后渲染线程还在画它时被改花（调用方仍需保证同一时间只有一个请求在途），省掉一次约 8MB
+     * 的位图分配。
      */
     fun takeSnapshotAsync(reusePrevious: Boolean = false, callback: (Bitmap?) -> Unit): Boolean {
         if (closed) return false
@@ -337,12 +339,11 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
                 throw IllegalStateException("glReadPixels 出错：${Integer.toHexString(error)}")
             }
             pixels.position(0)
-            val cached = cachedBitmap
-            val bitmap = if (reusePrevious && cached != null && !cached.isRecycled) {
-                cached
-            } else {
-                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { cachedBitmap = it }
-            }
+            val reusable = if (reusePrevious) spareBitmap?.takeIf { !it.isRecycled } else null
+            val bitmap = reusable ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            // 轮换：新返回的成为最近一张，原来最近那张留作下次覆盖的备用，保证最近交出去的永远不被覆盖。
+            spareBitmap = lastBitmap
+            lastBitmap = bitmap
             bitmap.copyPixelsFromBuffer(pixels)
             bitmap.setHasAlpha(false)
             return bitmap
@@ -451,7 +452,8 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         fboName = 0
         fboTextureName = 0
         pixelBuffer = null
-        cachedBitmap = null
+        lastBitmap = null
+        spareBitmap = null
     }
 
     private companion object {

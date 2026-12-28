@@ -165,10 +165,11 @@ projectionView.onInput = { input ->
   占位用离屏 GL 抓帧（`PlaceholderGrabber`：SurfaceTexture + 独立 EGL 上下文，帧照样画到 Surface 上，
   不受解码器输出私有颜色格式影响），正常投屏时解码器就按当前分辨率在后台预建一颗备着，切到占位时直接用，
   不在锁里等 GL 初始化；预建还没完成时（例如刚连上就切走）先用私有格式的临时占位顶上，不阻塞主线程，
-  等预建完成后自动撤掉临时占位、把输出切到预建的 GL 占位上；取快照改成异步预取（`takePlaceholderSnapshotAsync`）：把抓帧任务排到抓帧线程、
+  等预建完成后自动撤掉临时占位、把输出切到预建的 GL 占位上；预建或替换失败就保持私有格式、不再重试，
+  连私有格式也建不了时返回 null（不在锁内同步建 GL 占位，等关键帧/下次配置再试）；取快照改成异步预取（`takePlaceholderSnapshotAsync`）：把抓帧任务排到抓帧线程、
   抓完在抓帧线程回调，不持锁也不阻塞主线程、送帧和解码线程；占位和预建抓帧器的释放走 `releaseAsync()`
-  异步执行，同样不在解码器锁里等 GL 线程退出。抓帧用的 FBO、读回缓冲和位图跨次复用
-  （`takePlaceholderSnapshotAsync(reusePrevious = true)` 时覆盖上一次的位图），不会每切一次就临时分配十几 MB。
+  异步执行，同样不在解码器锁里等 GL 线程退出。抓帧用的 FBO、读回缓冲和两张轮换的位图跨次复用
+  （`takePlaceholderSnapshotAsync(reusePrevious = true)` 时覆盖上上次返回的位图，不碰最近一次交出去、渲染线程可能还在画的位图），不会每切一次就临时分配十几 MB。
   切回前调 `decoder.takePlaceholderSnapshotAsync()`：有可抓的占位时返回 true，抓完回调位图（失败/已切走给 null）；
   不在占位输出、占位退回了私有格式或已关闭时立即返回 false、不回调。可以像 `DockOverlayProjectionView` 那样
   先盖上去，等新画面真的上屏再撤，不用等重放完成。
