@@ -1244,10 +1244,13 @@ class VideoDecoder @JvmOverloads constructor(
                 } else {
                     discard = grabber
                     if (failure != null) {
-                        Log.w(TAG, "后台预建 GL 占位失败（${width}x$height）：${failure.message}；临时占位保持私有格式，不再重试")
-                        // 预建失败就不再等换 GL 了，临时占位就当作正式占位；等占位按新尺寸重建或回到视图输出后再预建。
+                        Log.w(TAG, "后台预建 GL 占位失败（${width}x$height）：${failure.message}；不再重试这个尺寸")
                         if (placeholderTemporary && placeholderWidth == width && placeholderHeight == height) {
+                            // 预建失败就不再等换 GL 了，临时占位就当作正式占位；等占位按新尺寸重建或回到视图输出后再预建。
                             placeholderTemporary = false
+                        } else if (placeholderTemporary && sps != null && (sps.width != width || sps.height != height)) {
+                            // 预建期间分辨率变了：失败的还是旧尺寸，当前新尺寸的临时占位仍需要一颗 GL 占位来换掉。
+                            scheduleWarmPlaceholderLocked(sps.width, sps.height)
                         }
                     } else if (grabber != null && sps != null && (sps.width != width || sps.height != height)) {
                         // 尺寸已经过时（期间换了分辨率）：按当前需要的尺寸再备一颗，别用旧尺寸的。

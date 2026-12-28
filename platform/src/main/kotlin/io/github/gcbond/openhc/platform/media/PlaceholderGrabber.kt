@@ -223,11 +223,13 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
     /** 解码器往占位 Surface 画了一帧：把纹理更新到最新一帧（旧的缓冲随之还给 SurfaceTexture）。 */
     private fun onFrameAvailable() {
         if (closed) return
+        val st = surfaceTexture ?: return
         try {
-            surfaceTexture?.updateTexImage()
+            st.updateTexImage()
             hasFrame = true
         } catch (e: RuntimeException) {
-            // 已经释放了，忽略。
+            // 更新失败（例如 SurfaceTexture 已释放/缓冲异常）：不能留着旧的 hasFrame 把上一帧当成最新帧抓走。
+            hasFrame = false
         }
     }
 
@@ -341,11 +343,12 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
             pixels.position(0)
             val reusable = if (reusePrevious) spareBitmap?.takeIf { !it.isRecycled } else null
             val bitmap = reusable ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            // 轮换：新返回的成为最近一张，原来最近那张留作下次覆盖的备用，保证最近交出去的永远不被覆盖。
-            spareBitmap = lastBitmap
-            lastBitmap = bitmap
             bitmap.copyPixelsFromBuffer(pixels)
             bitmap.setHasAlpha(false)
+            // 拷贝成功后才轮换：新返回的成为最近一张，原来最近那张留作下次覆盖的备用，保证最近交出去的永远不被覆盖；
+            // 拷贝失败时不推进状态，免得把上一张交出去的有效位图当成备用给下次覆盖。
+            spareBitmap = lastBitmap
+            lastBitmap = bitmap
             return bitmap
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
