@@ -162,11 +162,12 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         val old = attachedDecoder
         attachedDecoder = decoder
         snapshotFillRequest = fillSnapshot
+        // 换解码器（按新画布重连后接上）就撤掉旧快照：旧画布的快照不留给新解码器，新解码器要是还在
+        // 占位输出上就重新取一张，否则等它自己的第一帧上屏。
+        if (old != null) clearSnapshot("换了解码器")
         if (decoder == null) {
             clearSnapshot("解绑解码器")
         } else {
-            // 换解码器（按新画布重连后接上）：已经盖上的旧画布快照先留着，等新画面真的上屏再撤，
-            // 避免重连交接那几百毫秒黑屏；还没有快照时再按占位取一张。
             tryShowPlaceholderSnapshot(decoder)
         }
         // 已经给过 Surface 才需要解绑；还没建好 GL 画面时别去动别人的输出。
