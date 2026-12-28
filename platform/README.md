@@ -166,6 +166,7 @@ projectionView.onInput = { input ->
   不受解码器输出私有颜色格式影响），切回前调 `decoder.takePlaceholderSnapshot()` 能拿到这一帧的位图，
   可以像 `DockOverlayProjectionView` 那样先盖上去，等新画面真的上屏再撤，不用等重放完成
   （GL 占位建不了会退回私有格式 ImageReader，这时没有快照；还没出过帧或抓帧失败也返回 null）。
+  悬浮窗在绑定解码器时就先取快照盖上（不等 GL Surface 建好），GL 就绪交还输出时已显示快照就不重复抓帧。
 - **上屏节拍**（默认开，`VideoDecoder.Options.framePacing`，运行中可以改 `decoder.framePacing`）：系统合成器每次刷新
   只取一帧，同一次刷新之前到了两帧，前一帧就被挤掉、不显示。帧率接近刷新率、到达时刻有抖动时这很常见
   （平板真机 60 帧时「上屏」只有 44～49，30 帧时几乎不少）。开了以后多数帧照样马上送，和上一帧挤进同一次刷新的

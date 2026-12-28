@@ -147,6 +147,9 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         val old = attachedDecoder
         attachedDecoder = decoder
         clearSnapshot("换了解码器")
+        // 先顶上占位最后一帧：窗口刚加上、GL Surface 还没建好（实测要等两百毫秒左右）时，
+        // 第一帧就能画出画面，不用等 onGlSurfaceReady 才取快照。没有占位帧时什么也不做。
+        if (decoder != null) tryShowPlaceholderSnapshot(decoder)
         // 已经给过 Surface 才需要解绑；还没建好 GL 画面时别去动别人的输出。
         if (old != null && decoderSurface != null) old.setSurface(null)
         val surface = decoderSurface
@@ -264,11 +267,19 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /**
      * 把视图 Surface 交给解码器。解码器还在占位 Surface 上解码时（切走又切回来），先把占位解出来的
      * 最后一帧取成快照盖在画面上，等新画面真的上屏（[Renderer.onDrawFrame] 收到帧）再撤，免得等重放那段时间黑屏。
+     * 已经显示着快照就不重复抓帧（绑定解码器或推倒重来时会多次走到这里）。
      */
     private fun setDecoderSurface(decoder: VideoDecoder, surface: Surface) {
-        val snapshot = decoder.takePlaceholderSnapshot()
-        if (snapshot != null) showSnapshot(snapshot)
+        tryShowPlaceholderSnapshot(decoder)
         decoder.setSurface(surface)
+    }
+
+    /** 还没有快照、且解码器正停在占位 Surface 上时，取占位最后一帧盖上；已有快照或取不到时返回 false。 */
+    private fun tryShowPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
+        if (snapshotActive) return true
+        val snapshot = decoder.takePlaceholderSnapshot() ?: return false
+        showSnapshot(snapshot)
+        return true
     }
 
     private fun showSnapshot(bitmap: Bitmap) {
@@ -302,7 +313,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             return
         }
         if (!surface.isValid) return
-        clearSnapshot("GL 画面重建")
+        // 这里不撤快照：绑定解码器时提前挂上的占位最后一帧要一直显示到新画面真的上屏。
         decoderSurface = surface
         val decoder = attachedDecoder ?: return
         decoder.setDisplayTiming(DisplayRefreshRate.timingOf(display))

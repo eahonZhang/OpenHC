@@ -424,9 +424,10 @@ class VideoDecoder @JvmOverloads constructor(
         lock.withLock {
             if (closed || !outputOnPlaceholder) return null
             val grabber = placeholderGrabber ?: return null
+            val start = SystemClock.elapsedRealtime()
             return try {
                 val bitmap = grabber.takeSnapshot() ?: return null
-                Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}")
+                Log.i(TAG, "切回前取出占位最后一帧快照：${bitmap.width}x${bitmap.height}，用时 ${SystemClock.elapsedRealtime() - start}ms")
                 bitmap
             } catch (e: RuntimeException) {
                 Log.w(TAG, "取占位最后一帧快照失败：${e.message}")
