@@ -404,8 +404,14 @@ class VideoDecoder @JvmOverloads constructor(
             if (target != null) {
                 if (switchOutputLocked(c, target)) {
                     outputOnPlaceholder = false
-                    closePlaceholderLocked()
-                    codecSps?.let { scheduleWarmPlaceholderLocked(it.width, it.height) }
+                    val sps = codecSps
+                    if (sps != null) {
+                        // 只收掉当前占位，同尺寸的后台预建留着继续用，别每次换视图 Surface 都丢掉重建。
+                        closeActivePlaceholderKeepWarmLocked(sps.width, sps.height)
+                        scheduleWarmPlaceholderLocked(sps.width, sps.height)
+                    } else {
+                        closePlaceholderLocked()
+                    }
                     Log.i(TAG, "输出切回视图 Surface")
                     scheduleReplayLocked(c)
                 } else {
@@ -1012,7 +1018,8 @@ class VideoDecoder @JvmOverloads constructor(
         flushing = false
         outputOnPlaceholder = surface !== viewSurface
         if (!outputOnPlaceholder) {
-            closePlaceholderLocked()
+            // 解码器重建时同尺寸的后台预建仍然有效，留着复用。
+            closeActivePlaceholderKeepWarmLocked(sps.width, sps.height)
             scheduleWarmPlaceholderLocked(sps.width, sps.height)
         }
         replays.reset()
@@ -1317,12 +1324,40 @@ class VideoDecoder @JvmOverloads constructor(
             warmGrabber = null
             it.releaseAsync()
         }
+        warmWidth = 0
+        warmHeight = 0
         closePlaceholderReaderLocked()
         placeholder = null
         placeholderWidth = 0
         placeholderHeight = 0
         placeholderSnapshottable = false
         placeholderTemporary = false
+    }
+
+    /**
+     * 只收掉当前正在用的占位（抓帧器或私有格式 ImageReader），后台预建 [warmGrabber] 同尺寸时留着复用，
+     * 尺寸不同才释放。用于切回视图 Surface、解码器重建这类输出离开占位的路径；彻底清理（释放解码器、
+     * 占位重建/尺寸变化等）仍用 [closePlaceholderLocked]。只在锁内调用。
+     */
+    private fun closeActivePlaceholderKeepWarmLocked(width: Int, height: Int) {
+        placeholderGrabber?.let {
+            placeholderGrabber = null
+            it.releaseAsync()
+        }
+        closePlaceholderReaderLocked()
+        placeholder = null
+        placeholderWidth = 0
+        placeholderHeight = 0
+        placeholderSnapshottable = false
+        placeholderTemporary = false
+        warmGrabber?.let {
+            if (warmWidth != width || warmHeight != height) {
+                warmGrabber = null
+                warmWidth = 0
+                warmHeight = 0
+                it.releaseAsync()
+            }
+        }
     }
 
     private fun switchOutputLocked(c: MediaCodec, target: Surface): Boolean = try {
