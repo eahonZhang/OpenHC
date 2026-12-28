@@ -162,6 +162,27 @@ class AudioFocusPolicyTest {
         assertEquals(listOf(Command.Abandon(nav)), endless.onTick(4_000), "手机放弃了却一直没放空")
     }
 
+    /** 上一次播报早就放完（停声时间早过了 5 秒等待期），手机很久以后再要导航焦点：从这次申请起算等待，不能刚拿到就放掉。 */
+    @Test
+    fun aTransientRequestLongAfterTheLastSoundIsNotReleasedAtOnce() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        val first = policy.granted(policy.soundStarted(nav, 0), 0)
+        assertEquals(listOf<Command>(Command.Request(nav, Gain.TRANSIENT_MAY_DUCK)), first)
+        policy.soundStopped(nav, 20_000)
+        assertEquals(listOf(Command.Abandon(nav)), policy.onTick(20_500))
+
+        // 很久以后手机再要导航焦点（分流消息），还没出声：等 5 秒，不立刻放。
+        assertEquals(listOf<Command>(Command.Request(nav, Gain.TRANSIENT_MAY_DUCK)), policy.phoneRequested(nav, 100_000))
+        assertEquals(emptyList(), policy.requestResult(nav, Result.GRANTED, 100_000))
+        assertEquals(105_000, policy.nextDeadlineMillis)
+        assertEquals(emptyList(), policy.onTick(104_999))
+
+        // 0.4 秒后真正出声：不再申请一次，也不会到点被放掉。
+        assertEquals(emptyList(), policy.soundStarted(nav, 100_400))
+        assertNull(policy.nextDeadlineMillis)
+        assertEquals(emptyList(), policy.onTick(200_000))
+    }
+
     @Test
     fun anotherAppDuckingIsPassedToThePhoneAndDuckedLocallyOnlyOnOldSystems() {
         val old = AudioFocusPolicy(systemDucks = false)
