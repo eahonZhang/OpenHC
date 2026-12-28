@@ -1,7 +1,9 @@
 name: 构建与测试
 
 on:
+  # main 上的 push 由 build.yml 负责（它也会跑 check），这里只管其他分支和 PR，避免重复跑两遍。
   push:
+    branches-ignore: [ main ]
   pull_request:
 
 jobs:

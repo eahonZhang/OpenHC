@@ -129,7 +129,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     @Volatile
     private var snapshotFill = false
 
-    /** 绑定解码器时决定的快照显示方式，取到快照时记到 [snapshotFill]。 */
+    /** 期望的快照显示方式：绑定解码器时定，同一解码器重绑也会更新；取到快照或已有快照时同步到 [snapshotFill]。 */
     @Volatile
     private var snapshotFillRequest = false
 
@@ -406,8 +406,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     }
 
     /**
-     * 切回时的占位快照：按 GL 画视频帧的同一套 [VideoViewport] 规则画最后一帧——内容区裁掉左侧 Dock 等比放，
-     * Dock 收起时只是不画浮层，展开时按透明度叠在左边缘。只负责显示，不消费触摸。
+     * 切回时的占位快照：按 [SnapshotLayout] 算内容区和 Dock 浮层的位置——正常等比显示，画布重连过渡期按
+     * 填满框、居中裁剪显示；Dock 收起时只是不画浮层，展开时按透明度叠在内容区左边缘。只负责显示，不消费触摸。
      */
     private inner class SnapshotView(context: Context) : View(context) {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)

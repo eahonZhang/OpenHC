@@ -78,8 +78,8 @@ jobs:
             echo "连接参数：没有配置 Secret，安装包会提示缺少 openhc-identity.json"
           fi
 
-      - name: 打包
-        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
+      - name: 检查并打包
+        run: ./gradlew --console=plain check :app:assembleDebug :app:assembleRelease --no-daemon
 
       - name: 收集产物
         run: |
