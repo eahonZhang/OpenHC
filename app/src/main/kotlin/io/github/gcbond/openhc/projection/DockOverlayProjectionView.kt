@@ -123,6 +123,17 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 切回投屏时顶上的占位最后一帧（点透明涂层，不消费触摸），有新画面上屏就撤掉。主线程读写。 */
     private var snapshotBitmap: Bitmap? = null
 
+    /** 快照那一帧的 Dock 裁剪比例：跟位图自己的尺寸算，不随当前视频尺寸变化（重连时视频尺寸会先变 0）。 */
+    private var snapshotCropFraction = 0f
+
+    /** 当前快照是否按"填满悬浮框、居中裁剪"显示（画布重连过渡期，旧画布比例和框对不上时用，免得上下黑边）。 */
+    @Volatile
+    private var snapshotFill = false
+
+    /** 绑定解码器时决定的快照显示方式，取到快照时记到 [snapshotFill]。 */
+    @Volatile
+    private var snapshotFillRequest = false
+
     /** 快照是否正显示着，GL 线程据此决定要不要通知主线程撤。 */
     @Volatile
     private var snapshotActive = false
@@ -138,19 +149,26 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     /** 现在是否已经绑着解码器。 */
     val hasDecoder: Boolean get() = attachedDecoder != null
 
-    /** 把画面交给 [decoder]（null 解绑）。主线程调用，重复传同一个解码器没有影响。 */
-    fun attachDecoder(decoder: VideoDecoder?) {
+    /**
+     * 把画面交给 [decoder]（null 解绑）。主线程调用，重复传同一个解码器没有影响。
+     * [fillSnapshot]：取到占位快照时按"填满视图、居中裁剪"显示（画布重连过渡期旧画布比例和框对不上时用）。
+     */
+    fun attachDecoder(decoder: VideoDecoder?, fillSnapshot: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { attachDecoder(decoder) }
+            mainHandler.post { attachDecoder(decoder, fillSnapshot) }
             return
         }
         if (decoder === attachedDecoder) return
         val old = attachedDecoder
         attachedDecoder = decoder
-        clearSnapshot("换了解码器")
-        // 先顶上占位最后一帧：窗口刚加上、GL Surface 还没建好（实测要等两百毫秒左右）时，
-        // 第一帧就能画出画面，不用等 onGlSurfaceReady 才取快照。没有占位帧时什么也不做。
-        if (decoder != null) tryShowPlaceholderSnapshot(decoder)
+        snapshotFillRequest = fillSnapshot
+        if (decoder == null) {
+            clearSnapshot("解绑解码器")
+        } else {
+            // 换解码器（按新画布重连后接上）：已经盖上的旧画布快照先留着，等新画面真的上屏再撤，
+            // 避免重连交接那几百毫秒黑屏；还没有快照时再按占位取一张。
+            tryShowPlaceholderSnapshot(decoder)
+        }
         // 已经给过 Surface 才需要解绑；还没建好 GL 画面时别去动别人的输出。
         if (old != null && decoderSurface != null) old.setSurface(null)
         val surface = decoderSurface
@@ -292,6 +310,7 @@ class DockOverlayProjectionView @JvmOverloads constructor(
     private fun tryShowPlaceholderSnapshot(decoder: VideoDecoder): Boolean {
         if (snapshotActive) return true
         val snapshot = decoder.takePlaceholderSnapshot() ?: return false
+        snapshotFill = snapshotFillRequest
         showSnapshot(snapshot)
         return true
     }
@@ -302,10 +321,17 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             return
         }
         snapshotBitmap = bitmap
+        snapshotCropFraction = DockCrop.fraction(
+            bitmap.width,
+            bitmap.height,
+            DeviceInfo.screen(context),
+            AppSettings(context).uiScalePercent,
+        )
         snapshotActive = true
         snapshotView.visibility = View.VISIBLE
         snapshotView.invalidate()
-        Log.i(TAG, "切回前先顶上占位最后一帧快照：${bitmap.width}x${bitmap.height}")
+        val how = if (snapshotFill) "（画布重连中，填满裁剪显示）" else ""
+        Log.i(TAG, "切回前先顶上占位最后一帧快照：${bitmap.width}x${bitmap.height}$how")
     }
 
     private fun clearSnapshot(reason: String) {
@@ -315,7 +341,9 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         }
         if (!snapshotActive) return
         snapshotActive = false
+        snapshotFill = false
         snapshotBitmap = null
+        snapshotCropFraction = 0f
         snapshotView.visibility = View.GONE
         Log.i(TAG, "撤掉快照（$reason）")
     }
@@ -375,30 +403,43 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             val bitmap = snapshotBitmap ?: return
             val w = width
             val h = height
-            val vw = videoWidth
-            val vh = videoHeight
+            // 按快照自己那一帧的尺寸和裁剪算，不用视图当前的视频尺寸：画布重连时它会先变成 0 或换新尺寸。
+            val vw = bitmap.width
+            val vh = bitmap.height
             if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return
             val viewport = VideoViewport(
                 w,
                 h,
                 vw,
                 vh,
-                cropLeftFraction = dockCropFraction,
+                cropLeftFraction = snapshotCropFraction,
                 stretch = false,
                 dockOverlay = showDock,
             )
             val sourceLeft = viewport.sourceLeft
             val sourceWidth = vw - sourceLeft
             if (sourceWidth <= 0) return
-            // 快照位图和视频尺寸可能有极小的裁剪差，按比例映射源矩形。
-            val sx = bitmap.width.toFloat() / vw
-            val sy = bitmap.height.toFloat() / vh
-            src.set(
-                (sourceLeft * sx).toInt(),
-                0,
-                bitmap.width,
-                bitmap.height,
-            )
+            val overlayAlpha = dockOverlayAlpha
+            if (snapshotFill) {
+                // 重连过渡期：旧画布比例和悬浮框不一致，等比放大到填满框、居中裁剪，不留黑边。
+                val scale = maxOf(w.toFloat() / sourceWidth, h.toFloat() / vh)
+                val drawnWidth = sourceWidth * scale
+                val drawnHeight = vh * scale
+                val left = (w - drawnWidth) / 2f
+                val top = (h - drawnHeight) / 2f
+                src.set(sourceLeft, 0, vw, vh)
+                dst.set(left, top, left + drawnWidth, top + drawnHeight)
+                paint.alpha = 255
+                canvas.drawBitmap(bitmap, src, dst, paint)
+                if (showDock && overlayAlpha > 0f && sourceLeft > 0) {
+                    src.set(0, 0, sourceLeft, vh)
+                    dst.set(0f, 0f, sourceLeft * scale, h.toFloat())
+                    paint.alpha = (overlayAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    canvas.drawBitmap(bitmap, src, dst, paint)
+                }
+                return
+            }
+            src.set(sourceLeft, 0, vw, vh)
             dst.set(
                 viewport.left.toFloat(),
                 viewport.top.toFloat(),
@@ -407,9 +448,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
             )
             paint.alpha = 255
             canvas.drawBitmap(bitmap, src, dst, paint)
-            val overlayAlpha = dockOverlayAlpha
             if (showDock && overlayAlpha > 0f && sourceLeft > 0 && viewport.dockOverlayWidth > 0f) {
-                src.set(0, 0, (sourceLeft * sx).toInt().coerceAtLeast(1), bitmap.height)
+                src.set(0, 0, sourceLeft, vh)
                 dst.set(
                     viewport.left.toFloat(),
                     viewport.top.toFloat(),

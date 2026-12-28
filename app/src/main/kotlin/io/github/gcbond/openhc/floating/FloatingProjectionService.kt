@@ -566,7 +566,8 @@ class FloatingProjectionService : Service() {
     private fun bindDecoder(decoder: VideoDecoder?) {
         val view = projectionView ?: return
         boundDecoder = decoder
-        view.attachDecoder(decoder)
+        // 画布正在按悬浮框重连时，旧画布快照比例和框对不上，让视图按填满裁剪显示，不留黑边。
+        view.attachDecoder(decoder, fillSnapshot = canvasSwitching)
         view.pushSurface()
         for (r in reasserts) mainHandler.removeCallbacks(r)
         reasserts.clear()
