@@ -1138,8 +1138,8 @@ class VideoDecoder @JvmOverloads constructor(
                     Log.i(TAG, "占位 Surface 用后台预建的离屏 GL 抓帧：${width}x$height")
                     return placeholder
                 }
-                // 尺寸已经过时（换过解码器）：释放，按当前尺寸同步建。
-                warm.release()
+                // 尺寸已经过时（换过解码器）：异步释放，别在锁里等 GL 线程退出。
+                warm.releaseAsync()
             }
             val grabber = try {
                 PlaceholderGrabber(width, height)
@@ -1171,7 +1171,7 @@ class VideoDecoder @JvmOverloads constructor(
         if (existing != null) {
             if (warmWidth == width && warmHeight == height) return
             warmGrabber = null
-            existing.release()
+            existing.releaseAsync()
         }
         if (warmBuildingWidth > 0) {
             // 已在后台建另一种尺寸，它建好发现过时会丢掉并补建当前尺寸，不并发建第二颗。
@@ -1256,11 +1256,11 @@ class VideoDecoder @JvmOverloads constructor(
     private fun closePlaceholderLocked() {
         placeholderGrabber?.let {
             placeholderGrabber = null
-            it.release()
+            it.releaseAsync()
         }
         warmGrabber?.let {
             warmGrabber = null
-            it.release()
+            it.releaseAsync()
         }
         placeholderReader?.let { reader ->
             placeholderReader = null

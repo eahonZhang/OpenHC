@@ -36,6 +36,7 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
 
     @Volatile
     private var closed = false
+    private val releaseLock = Any()
 
     private var eglDisplay: EGLDisplay? = null
     private var eglContext: EGLContext? = null
@@ -353,8 +354,7 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
 
     /** 释放占位 Surface 和 GL 资源；可重复调用，任意线程。 */
     fun release() {
-        if (closed) return
-        closed = true
+        if (!markClosed()) return
         val latch = CountDownLatch(1)
         val posted = handler.post {
             try {
@@ -365,6 +365,32 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         }
         if (posted) latch.await(RELEASE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         thread.quitSafely()
+    }
+
+    /**
+     * 异步释放：提交释放任务就返回，不等 GL 线程。调用方还拿着自己的锁（例如解码器锁）时用，
+     * 避免 [release] 最长 2 秒的等待把锁卡住；GL 线程执行完释放任务后自己退出。
+     */
+    fun releaseAsync() {
+        if (!markClosed()) return
+        val posted = handler.post {
+            try {
+                releaseGl()
+            } finally {
+                thread.quitSafely()
+            }
+        }
+        if (!posted) thread.quitSafely()
+    }
+
+    /** 标记关闭；并发调用 release/releaseAsync 时只让一个真正去释放。 */
+    private fun markClosed(): Boolean = synchronized(releaseLock) {
+        if (closed) {
+            false
+        } else {
+            closed = true
+            true
+        }
     }
 
     private fun releaseGl() {

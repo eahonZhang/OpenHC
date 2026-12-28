@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -603,7 +604,15 @@ class DockOverlayProjectionView @JvmOverloads constructor(
                 // 新帧真的画到屏幕上了才撤快照：上面因为着色器没建好、视频尺寸还是 0 提前返回时保留快照，免得又黑屏。
                 if (drawnGeneration >= 0) {
                     val generation = drawnGeneration
-                    mainHandler.post { clearSnapshotIfCurrent(generation, "新画面已上屏") }
+                    // GLSurfaceView 在 onDrawFrame 返回之后才调 eglSwapBuffers：立刻撤可能比新帧先消失而闪一帧，
+                    // 排到主线程下一帧再撤。
+                    mainHandler.post {
+                        Choreographer.getInstance().postFrameCallback(object : Choreographer.FrameCallback {
+                            override fun doFrame(frameTimeNanos: Long) {
+                                clearSnapshotIfCurrent(generation, "新画面已上屏")
+                            }
+                        })
+                    }
                 }
             }
         }
