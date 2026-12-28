@@ -231,6 +231,10 @@ class VideoDecoder @JvmOverloads constructor(
     /** 占位 Surface（输出没地方去时画到这里）；null 表示还没建或者已经释放。 */
     private var placeholder: Surface? = null
 
+    /** 当前占位的尺寸（建占位时定死）；[placeholder] 为 null 时为 0。只在锁内读写。 */
+    private var placeholderWidth = 0
+    private var placeholderHeight = 0
+
     /** 可抓快照的占位所用的离屏 GL 抓帧器；退回私有格式占位时为 null。 */
     private var placeholderGrabber: PlaceholderGrabber? = null
 
@@ -1112,7 +1116,12 @@ class VideoDecoder @JvmOverloads constructor(
      * （见 [takePlaceholderSnapshot]）；建不了 EGL/SurfaceTexture 就退回私有格式的 ImageReader，帧取出来直接丢掉。
      */
     private fun placeholderLocked(width: Int, height: Int, allowSnapshot: Boolean = true): Surface? {
-        placeholder?.let { return it }
+        placeholder?.let {
+            if (placeholderWidth == width && placeholderHeight == height) return it
+            // 隐藏期间分辨率变了：旧尺寸的 SurfaceTexture/ImageReader 不能继续用，按新尺寸重建。
+            Log.i(TAG, "占位尺寸变了：${placeholderWidth}x$placeholderHeight → ${width}x$height，重建占位")
+            closePlaceholderLocked()
+        }
         if (allowSnapshot) {
             val warm = warmGrabber
             if (warm != null) {
@@ -1121,6 +1130,8 @@ class VideoDecoder @JvmOverloads constructor(
                     placeholderGrabber = warm
                     placeholderSnapshottable = true
                     placeholder = warm.surface
+                    placeholderWidth = width
+                    placeholderHeight = height
                     Log.i(TAG, "占位 Surface 用后台预建的离屏 GL 抓帧：${width}x$height")
                     return placeholder
                 }
@@ -1137,6 +1148,8 @@ class VideoDecoder @JvmOverloads constructor(
                 placeholderGrabber = grabber
                 placeholderSnapshottable = true
                 placeholder = grabber.surface
+                placeholderWidth = width
+                placeholderHeight = height
                 Log.i(TAG, "占位 Surface 用离屏 GL 抓帧：${width}x$height")
                 return placeholder
             }
@@ -1232,6 +1245,8 @@ class VideoDecoder @JvmOverloads constructor(
         placeholderReader = reader
         placeholderSnapshottable = false
         placeholder = reader.surface
+        placeholderWidth = width
+        placeholderHeight = height
         return placeholder
     }
 
@@ -1253,6 +1268,8 @@ class VideoDecoder @JvmOverloads constructor(
             }
         }
         placeholder = null
+        placeholderWidth = 0
+        placeholderHeight = 0
         placeholderSnapshottable = false
     }
 
