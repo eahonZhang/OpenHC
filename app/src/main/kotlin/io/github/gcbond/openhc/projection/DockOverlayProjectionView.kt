@@ -192,14 +192,22 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         var awaitingFirstFrame = false
         if (decoder == null) {
             clearSnapshot("解绑解码器")
-        } else if (old != null) {
-            // 换解码器（例如按新画布重连后接上）：旧快照先盖着，只取消旧解码器的在途快照请求；
-            // 等新解码器第一帧真正上屏再撤（见 clearSnapshotIfCurrent），中间不留黑屏。
+        } else if (decoder === awaitDecoderBeyond) {
+            // 重连前等新解码器替换的旧解码器：只记下引用；占位快照由 captureSnapshotBeforeReconnect 处理，
+            // 不在这里取快照、也不把窗口 Surface 交给它（下面和快照回调都会跳过它）。
+        } else if (old != null || snapshotGeneration.active) {
+            // 换解码器（含旧解码器已释放、视图还盖着占位快照时接入新解码器）：旧快照先盖着，只取消旧解码器的
+            // 在途快照请求；等新解码器第一帧真正上屏再撤（见 clearSnapshotIfCurrent），中间不留黑屏。
+            val switching = old != null
             cancelPendingSnapshotRequest()
             awaitingFirstFrame = snapshotHandover.begin(snapshotGeneration.current)
-            applySnapshotFillRequest(fillSnapshot, "换了解码器")
+            applySnapshotFillRequest(fillSnapshot, if (switching) "换了解码器" else "新解码器接入")
             if (awaitingFirstFrame) {
-                Log.i(TAG, "换了解码器：旧快照先盖着，等新解码器第一帧上屏再撤")
+                Log.i(
+                    TAG,
+                    if (switching) "换了解码器：旧快照先盖着，等新解码器第一帧上屏再撤"
+                    else "新解码器接入：旧快照先盖着，等第一帧上屏再撤",
+                )
             } else {
                 // 没有旧快照可留：新解码器若停在占位输出就按原流程取一张快照再切输出。
                 requestPlaceholderSnapshot(decoder)
@@ -403,6 +411,24 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         pushSurface()
     }
 
+    /**
+     * 解码器已经释放（例如按新画布重连停掉旧连接）：只清掉视图里对它的引用，不撤正在显示的占位快照。
+     * 重连等待期间 [awaitDecoderBeyond] 保留，继续挡住它；之后接入新解码器时再重新挂上首帧交接和兜底超时。
+     * 主线程调用。
+     */
+    fun detachClosedDecoder(decoder: VideoDecoder) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { detachClosedDecoder(decoder) }
+            return
+        }
+        if (attachedDecoder !== decoder) return
+        attachedDecoder = null
+        // 旧解码器已经走了，不会再有它的首帧：撤掉可能为它挂的交接和超时，等新解码器接入时从接入时刻重新计时。
+        cancelDecoderFirstFrameDeadline()
+        snapshotHandover.cancel()
+        Log.i(TAG, "解码器已释放：视图解绑旧引用（保留快照）")
+    }
+
     /** 异步快照回调（主线程）：成功就盖上快照，然后（不管成功、失败还是过期）把当前 Surface 交给解码器。 */
     private fun onPlaceholderSnapshot(requestId: Int, decoder: VideoDecoder, bitmap: Bitmap?) {
         if (!snapshotRequests.complete(requestId)) return
@@ -568,9 +594,11 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         if (!surface.isValid) return
         // 这里不撤快照：绑定解码器时提前挂上的占位最后一帧要一直显示到新画面真的上屏。
         decoderSurface = surface
-        val decoder = attachedDecoder ?: return
-        if (decoder === awaitDecoderBeyond) {
-            Log.i(TAG, "GL 画面就绪，等新解码器接入（重连前旧解码器不再切到视图）")
+        val decoder = attachedDecoder
+        if (decoder == null || decoder === awaitDecoderBeyond) {
+            if (awaitDecoderBeyond != null) {
+                Log.i(TAG, "GL 画面就绪，等新解码器接入（重连前旧解码器不再切到视图）")
+            }
             return
         }
         decoder.setDisplayTiming(DisplayRefreshRate.timingOf(display))

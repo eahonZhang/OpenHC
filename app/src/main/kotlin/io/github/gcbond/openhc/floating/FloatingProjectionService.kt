@@ -311,7 +311,18 @@ class FloatingProjectionService : Service() {
         Log.i(TAG, "开始观察：无线 ${wirelessState?.phase}，解码器=${wirelessDecoder != null}")
         refresh()
         scope.launch { wireless.state.collect { wirelessState = it; refresh() } }
-        scope.launch { wireless.decoder.collect { wirelessDecoder = it; refresh() } }
+        scope.launch {
+            wireless.decoder.collect { decoder ->
+                val previous = wirelessDecoder
+                wirelessDecoder = decoder
+                if (decoder == null && previous != null) {
+                    // 旧解码器随旧连接释放：清掉视图里的旧引用，但不撤重连时盖上的占位快照。
+                    if (boundDecoder === previous) boundDecoder = null
+                    projectionView?.detachClosedDecoder(previous)
+                }
+                refresh()
+            }
+        }
         scope.launch { wireless.touchResets.collect { wirelessTouchResets = it; applyTouchResets() } }
     }
 
@@ -345,7 +356,8 @@ class FloatingProjectionService : Service() {
             // 首次拿到画面时同步一次画布：按框重排（画布只跟框几何有关，与 Dock 状态无关）。
             syncCanvasSpec()
         }
-        if (decoder !== boundDecoder || projectionView?.hasDecoder != true) {
+        // 解码器为空时不要 bindDecoder(null)：重连等待期间会撤掉盖着的占位快照；旧引用已由 decoder 收集器清掉。
+        if (decoder != null && (decoder !== boundDecoder || projectionView?.hasDecoder != true)) {
             bindDecoder(decoder)
         }
         updateVideoSize(ui.videoWidth, ui.videoHeight)
