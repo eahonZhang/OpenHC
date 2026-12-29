@@ -104,6 +104,13 @@ class FloatingProjectionService : Service() {
 
     /** 正在按悬浮框比例重连手机（画布变了）：这期间连接断开也不收悬浮窗，等新画面回来。 */
     private var canvasSwitching = false
+
+    /**
+     * 重连请求已经投给无线侧（[WirelessController.restartForCanvas] 是异步的，投出去之后立刻会停旧连接）。
+     * 投出去以后再收到与新视频匹配的 showmap 也不能把 [canvasSwitching] 清掉，否则旧连接被停、状态离开
+     * PROJECTING 时会被当成“没在投屏”把悬浮窗收掉。
+     */
+    private var canvasRestartRequested = false
     private var switchingSpec: FloatingCanvas.Spec? = null
 
     /** 切换开始时那次无线连接的编号；之后 attempt 更大的会话才算新画布的视频，旧视频不参与比例判断。 */
@@ -212,6 +219,7 @@ class FloatingProjectionService : Service() {
         boundDecoder = null
         shownProjecting = false
         canvasSwitching = false
+        canvasRestartRequested = false
         switchingSpec = null
         switchingFromAttempt = 0
         canvasSwitchRetries = 0
@@ -372,6 +380,7 @@ class FloatingProjectionService : Service() {
                         "Dock 浮层 ${if (dockHidden) "收起" else "展开"}",
                 )
                 canvasSwitching = false
+                canvasRestartRequested = false
                 switchingSpec = null
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
@@ -393,6 +402,7 @@ class FloatingProjectionService : Service() {
                 // 别让悬浮窗一直等到超时再把整条无线连接停掉。
                 Log.w(TAG, "悬浮画布重连后比例仍未匹配：视频 ${ui.videoWidth}x${ui.videoHeight}（第 ${ui.attempt} 次连接），放弃按框重排，等比显示")
                 canvasSwitching = false
+                canvasRestartRequested = false
                 switchingSpec = null
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
@@ -477,16 +487,27 @@ class FloatingProjectionService : Service() {
         if (wstate.phase == WirelessPhase.PROJECTING &&
             canvasMatchesBox(currentVideo.videoWidth, currentVideo.videoHeight)
         ) {
-            // 旧悬浮窗关闭时只清掉临时画布、不重连；再回到同一个框和相同基准时，
-            // 现有无线流本来就能铺满，直接复用、立即显示，不再断开重连。
             FloatingCanvas.current = want
             fullCanvasRestoreFor = null
+            if (canvasSwitching && canvasRestartRequested) {
+                // 重连请求已经投给无线侧，它马上就会停掉旧连接：这里不能清 canvasSwitching，否则旧连接被停、
+                // 状态离开 PROJECTING 时会被当成“没在投屏”把悬浮窗收掉。FloatingCanvas.current 已更新为 want，
+                // 无线侧收尾后会按它重开新会话，等新画面回来 refresh() 里正常结束等待。
+                Log.i(
+                    TAG,
+                    "按悬浮框 ${rect.width()}x${rect.height()} 目标画布 ${want.width}x${want.height} 与当前视频一致，但重连已发出，按新画布等重连完成",
+                )
+                return
+            }
+            // 旧悬浮窗关闭时只清掉临时画布、不重连；再回到同一个框和相同基准时，
+            // 现有无线流本来就能铺满，直接复用、立即显示，不再断开重连。
             Log.i(
                 TAG,
                 "按悬浮框 ${rect.width()}x${rect.height()} 目标画布 ${want.width}x${want.height} 与当前视频一致，不重连",
             )
             if (canvasSwitching) {
                 canvasSwitching = false
+                canvasRestartRequested = false
                 switchingSpec = null
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
@@ -519,6 +540,7 @@ class FloatingProjectionService : Service() {
 
     private fun startCanvasSwitch(wireless: WirelessController, rect: Rect) {
         canvasSwitching = true
+        canvasRestartRequested = false
         switchingSpec = FloatingCanvas.current
         switchingFromAttempt = wireless.state.value.projection.attempt
         cancelCanvasTimeout()
@@ -533,11 +555,14 @@ class FloatingProjectionService : Service() {
         )
         val beginRestart: () -> Unit = {
             if (canvasSwitching && canvasSwitchTimeout === timeout) {
+                // 从这里起无线侧会按重连请求停旧连接：后面再收到匹配的 showmap 也不能把等待清掉。
+                canvasRestartRequested = true
                 wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}") {
                     // 无线侧没有受理（连接已结束/在收尾）：别空等到 30 秒超时，立刻取消等待并重新判断当前画面。
                     if (!canvasSwitching || canvasSwitchTimeout !== timeout) return@restartForCanvas
                     Log.w(TAG, "按悬浮框比例重连没有开始（无线连接已结束或在收尾），取消等待")
                     canvasSwitching = false
+                    canvasRestartRequested = false
                     switchingSpec = null
                     switchingFromAttempt = 0
                     canvasSwitchRetries = 0
@@ -571,6 +596,7 @@ class FloatingProjectionService : Service() {
         if (!canvasSwitching) return
         val ui = wirelessState?.takeIf { it.phase == WirelessPhase.PROJECTING }?.projection
         canvasSwitching = false
+        canvasRestartRequested = false
         switchingSpec = null
         switchingFromAttempt = 0
         canvasSwitchRetries = 0
