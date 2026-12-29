@@ -4,7 +4,8 @@ import io.github.gcbond.openhc.platform.media.VideoViewport
 
 /**
  * 占位快照在悬浮视图里的摆放：普通情况按 [VideoViewport] 把内容区（视频去掉左侧 Dock）等比放进视图；
- * 画布重连过渡期旧画布比例和悬浮框对不上时，等比放大到填满视图、居中裁剪（[fill] = true）。
+ * 画布重连过渡期旧画布比例和悬浮框对不上时，等比放大到填满视图（[fill] = true）；
+ * 显示 Dock 浮层时左上对齐、只裁右侧/底部，保证 Dock 完整可见；不显示 Dock 时居中裁剪。
  * Dock 浮层始终贴着内容区左边缘，与内容区同一缩放、同一高度。
  *
  * 纯逻辑、不引用安卓类（[DockOverlayProjectionView] 的 SnapshotView 按这里的结果往 Canvas 上画），方便单测。
@@ -33,7 +34,8 @@ object SnapshotLayout {
      * 算出一帧快照怎么摆。尺寸非法返回 null。
      *
      * [cropLeftFraction]：左侧 Dock 占比（按位图宽算）；[showDock]：是否叠 Dock 浮层；
-     * [fill]：true 时填满视图并居中裁剪，false 时按 [VideoViewport] 等比居中留黑边。
+     * [fill]：true 时填满视图；显示 Dock 浮层时左上对齐（只裁右侧/底部），否则居中裁剪；
+     * false 时按 [VideoViewport] 等比居中留黑边。
      */
     fun place(
         viewWidth: Int,
@@ -61,12 +63,15 @@ object SnapshotLayout {
         val contentDest: Box
         val dockDest: Box?
         if (fill) {
-            // 重连过渡期：旧画布比例和悬浮框不一致，等比放大到填满框、居中裁剪，不留黑边。
+            // 重连过渡期：旧画布比例和悬浮框不一致，等比放大到填满框，不留黑边。
+            // 显示 Dock 浮层时不能居中裁剪：内容区左移会把贴在它左边缘的 Dock 推出视图外，只露出半截；
+            // 改为左上对齐，把多出来的一截裁在右侧/底部，Dock 就能完整显示。不显示 Dock 时才居中裁剪。
             val scale = maxOf(viewWidth.toFloat() / sourceWidth, viewHeight.toFloat() / bitmapHeight)
             val drawnWidth = sourceWidth * scale
             val drawnHeight = bitmapHeight * scale
-            val left = (viewWidth - drawnWidth) / 2f
-            val top = (viewHeight - drawnHeight) / 2f
+            val keepDockWhole = showDock && sourceLeft > 0
+            val left = if (keepDockWhole) 0f else (viewWidth - drawnWidth) / 2f
+            val top = if (keepDockWhole) 0f else (viewHeight - drawnHeight) / 2f
             contentDest = Box(left, top, left + drawnWidth, top + drawnHeight)
             dockDest = if (showDock && sourceLeft > 0) {
                 Box(left, top, left + sourceLeft * scale, top + bitmapHeight * scale)

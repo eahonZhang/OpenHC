@@ -199,7 +199,12 @@ class FloatingProjectionService : Service() {
         val hadSpec = FloatingCanvas.current != null
         FloatingCanvas.current = null
         if (hadSpec) {
-            Log.i(TAG, "悬浮投屏结束，只清除临时画布、保留当前无线连接（不立刻重连）")
+            val stillProjecting = (application as? OpenHcApp)?.wirelessIfCreated?.state?.value?.phase == WirelessPhase.PROJECTING
+            if (stillProjecting) {
+                Log.i(TAG, "悬浮投屏结束，只清除临时画布、保留当前无线连接（不立刻重连）")
+            } else {
+                Log.i(TAG, "悬浮投屏结束，清除临时画布（无线连接已不在投屏，无需保留）")
+            }
         }
         // 悬浮窗收起时取消还没开始的重连（例如应用画布重连收尾中收到 closemap），不再按旧画布把连接重开一次。
         (application as? OpenHcApp)?.wirelessIfCreated?.cancelCanvasRestart("悬浮窗收起")

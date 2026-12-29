@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * 占位快照的摆放：普通等比显示按 [VideoViewport] 居中，画布重连过渡期填满裁剪；
@@ -41,9 +42,9 @@ class SnapshotLayoutTest {
     }
 
     @Test
-    fun fillModeKeepsDockGroundedToCropContentLeftEdge() {
-        // 首次悬浮过渡期：全屏快照比例 1.617 和悬浮框 1.475 对不上，填满高度、左右各裁约 64px。
-        // Dock 浮层必须跟着内容区一起左移（旧实现贴视图左缘画，位置错了）。
+    fun fillModeWithDockAnchorsLeftAndKeepsDockWhole() {
+        // 首次悬浮过渡期：全屏快照比例 1.617 和悬浮框 1.475 对不上，填满高度、右侧多裁约 152px。
+        // 显示 Dock 浮层时内容区左上对齐，不能居中裁剪：否则贴在内容左缘的 Dock 会被推出视图外只露半截。
         val p = SnapshotLayout.place(
             viewWidth = 1341,
             viewHeight = 909,
@@ -55,23 +56,23 @@ class SnapshotLayoutTest {
         )
         assertNotNull(p)
         val scale = 909f / 1080f
-        val left = (1341f - 1746f * scale) / 2f
         val content = p.contentDest
         val dock = assertNotNull(p.dockDest)
-        assertEquals(left, content.left, 0.01f)
+        assertEquals(0f, content.left, 0.01f)
         assertEquals(0f, content.top, 0.01f)
         assertEquals(1746f * scale, content.width, 0.01f)
         assertEquals(909f, content.height, 0.01f)
         assertBox(SnapshotLayout.Box(0f, 0f, 174f, 1080f), assertNotNull(p.dockSource))
-        assertBox(SnapshotLayout.Box(left, 0f, left + 174f * scale, 909f), dock)
+        assertBox(SnapshotLayout.Box(0f, 0f, 174f * scale, 909f), dock)
         assertEquals(content.left, dock.left, 0.01f, "浮层左缘和内容区左缘对齐")
         assertEquals(content.top, dock.top, 0.01f, "浮层顶部和内容区顶部对齐")
         assertEquals(content.bottom, dock.bottom, 0.01f, "浮层高度和内容区一致")
+        assertTrue(dock.left >= 0f && dock.right <= 1341f, "Dock 浮层完整落在视图内，不被左缘裁掉")
     }
 
     @Test
-    fun fillModeWithWidthLimitedContentStillAlignsDockWithContent() {
-        // 框比内容更宽扁：宽度占满，上下各裁一截；浮层仍贴着内容区左上角、与内容区同高。
+    fun fillModeWithWidthLimitedContentStillAnchorsDock() {
+        // 框比内容更宽扁：宽度占满，底部裁掉一截；显示 Dock 时左上对齐，顶部 Dock 不被裁。
         val p = SnapshotLayout.place(
             viewWidth = 1341,
             viewHeight = 500,
@@ -83,19 +84,18 @@ class SnapshotLayoutTest {
         )
         assertNotNull(p)
         val scale = 1341f / 1746f
-        val top = (500f - 1080f * scale) / 2f
         val content = p.contentDest
         val dock = assertNotNull(p.dockDest)
         assertEquals(0f, content.left, 0.01f)
-        assertEquals(top, content.top, 0.01f)
+        assertEquals(0f, content.top, 0.01f)
         assertEquals(1341f, content.width, 0.01f)
         assertEquals(1080f * scale, content.height, 0.01f)
-        assertBox(SnapshotLayout.Box(0f, top, 174f * scale, top + 1080f * scale), dock)
+        assertBox(SnapshotLayout.Box(0f, 0f, 174f * scale, 1080f * scale), dock)
     }
 
     @Test
     fun fillModeWithNewFloatingCanvasFillsTheBox() {
-        // 重连后的新悬浮画布 1766x1080：比例和框一致，填满裁剪时左右基本不裁、高度占满。
+        // 重连后的新悬浮画布 1766x1080：比例和框基本一致，显示 Dock 时左上对齐、纵向多出的不到 1px 裁在底部。
         val p = SnapshotLayout.place(
             viewWidth = 1341,
             viewHeight = 909,
@@ -107,13 +107,12 @@ class SnapshotLayoutTest {
         )
         assertNotNull(p)
         val scale = 1341f / 1592f
-        val top = (909f - 1080f * scale) / 2f
         val content = p.contentDest
         val dock = assertNotNull(p.dockDest)
         assertEquals(0f, content.left, 0.01f)
         assertEquals(1341f, content.width, 0.01f)
-        assertEquals(top, content.top, 0.01f)
-        assertBox(SnapshotLayout.Box(0f, top, 174f * scale, top + 1080f * scale), dock)
+        assertEquals(0f, content.top, 0.01f)
+        assertBox(SnapshotLayout.Box(0f, 0f, 174f * scale, 1080f * scale), dock)
     }
 
     @Test
@@ -122,7 +121,8 @@ class SnapshotLayoutTest {
         assertNotNull(hidden)
         assertNull(hidden.dockSource)
         assertNull(hidden.dockDest)
-        assertNotNull(hidden.contentDest)
+        val hiddenScale = 909f / 1080f
+        assertEquals((1341f - 1746f * hiddenScale) / 2f, hidden.contentDest.left, 0.01f, "Dock 收起时仍居中裁剪")
 
         val noCrop = SnapshotLayout.place(1341, 909, 1920, 1080, cropLeftFraction = 0f, showDock = true, fill = false)
         assertNotNull(noCrop)

@@ -172,7 +172,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
      * 把画面交给 [decoder]（null 解绑）。主线程调用，重复传同一个解码器没有影响。
      * 换解码器时旧快照先留着盖住画面，等新解码器第一帧真正上屏再撤（超过兜底时间仍没首帧也撤）；
      * 解绑/视图移除/GL Surface 销毁等退出路径仍立刻撤。
-     * [fillSnapshot]：取到占位快照时按"填满视图、居中裁剪"显示（画布重连过渡期旧画布比例和框对不上时用）。
+     * [fillSnapshot]：取到占位快照时按"填满视图"显示（画布重连过渡期旧画布比例和框对不上时用）；
+     * Dock 展开时左上对齐只裁右侧/底部，保证 Dock 完整，Dock 收起时居中裁剪。
      */
     fun attachDecoder(decoder: VideoDecoder?, fillSnapshot: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -630,7 +631,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
 
     /**
      * 切回时的占位快照：按 [SnapshotLayout] 算内容区和 Dock 浮层的位置——正常等比显示，画布重连过渡期按
-     * 填满框、居中裁剪显示；Dock 收起时只是不画浮层，展开时按透明度叠在内容区左边缘。只负责显示，不消费触摸。
+     * 填满框显示（Dock 展开时左上对齐只裁右侧/底部，Dock 收起时居中裁剪）；Dock 收起时只是不画浮层，
+     * 展开时按透明度叠在内容区左边缘。只负责显示，不消费触摸。
      */
     private inner class SnapshotView(context: Context) : View(context) {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
