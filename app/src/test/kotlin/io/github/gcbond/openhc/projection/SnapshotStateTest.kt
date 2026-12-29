@@ -8,8 +8,8 @@ import kotlin.test.assertTrue
 
 /**
  * 异步快照的纯逻辑状态：请求序号（过期回调丢弃）、显示代次（单一值同时表示有没有和哪一代）、
- * 撤快照时机（帧消费了但没画成也不丢待撤代次）、填满裁剪要求（重连结束/换解码器/移除时复位，
- * 重连过渡期内新画面先上屏撤快照时保留）。
+ * 换解码器交接（旧快照等新解码器首帧上屏再撤，超时兜底）、撤快照时机（帧消费了但没画成也不丢待撤代次）、
+ * 填满裁剪要求（重连结束/换解码器/移除时复位，重连过渡期内新画面先上屏撤快照时保留）。
  */
 class SnapshotStateTest {
 
@@ -66,6 +66,40 @@ class SnapshotStateTest {
         assertNotEquals(first, second, "撤掉再显示也分配新代次，残留的旧代次通知不会误撤新快照")
         assertTrue(gen.isCurrent(second))
         assertFalse(gen.isCurrent(first))
+    }
+
+    @Test
+    fun decoderHandoverWaitsForMatchingFirstFrame() {
+        val handover = SnapshotHandover()
+        assertFalse(handover.isAwaiting)
+        assertFalse(handover.begin(0), "没有旧快照可留，不用等新解码器首帧")
+        assertFalse(handover.isAwaiting)
+
+        assertTrue(handover.begin(7), "有旧快照就记下这一代等新解码器首帧")
+        assertTrue(handover.isAwaiting)
+        assertEquals(0, handover.frameDrawn(6, 7), "帧代次和等待的不一致不动快照")
+        assertEquals(0, handover.frameDrawn(7, 8), "当前显示的已经换了一代，旧代次不能撤新快照")
+        assertEquals(7, handover.frameDrawn(7, 7), "新解码器首帧画完，按记下的代次撤")
+        assertFalse(handover.isAwaiting)
+        assertEquals(0, handover.frameDrawn(7, 7), "撤过一次后不再重复")
+    }
+
+    @Test
+    fun decoderHandoverTimeoutFallbackAndCancel() {
+        val handover = SnapshotHandover()
+        assertTrue(handover.begin(3))
+        assertEquals(0, handover.timeout(4), "超时但当前显示已换了一代，不撤新快照")
+        assertFalse(handover.isAwaiting)
+
+        assertTrue(handover.begin(5))
+        assertEquals(5, handover.timeout(5), "等太久仍没有首帧，超时兜底按这一代撤")
+        assertFalse(handover.isAwaiting)
+
+        assertTrue(handover.begin(6))
+        handover.cancel()
+        assertFalse(handover.isAwaiting)
+        assertEquals(0, handover.frameDrawn(6, 6), "取消后帧到了也不再撤")
+        assertEquals(0, handover.timeout(6), "取消后超时不再撤")
     }
 
     @Test

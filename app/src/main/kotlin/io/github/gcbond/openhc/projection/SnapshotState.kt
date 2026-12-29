@@ -66,6 +66,48 @@ internal class SnapshotGeneration {
 }
 
 /**
+ * 换解码器时旧快照的交接（主线程状态，纯逻辑）。
+ *
+ * 换解码器不再立刻撤掉旧快照：先记下它当前的显示代次，等新解码器的第一帧真正上屏再按这一代撤，
+ * 避免新会话建好到首帧之间的空档黑屏；等太久仍没有首帧就由超时兜底撤掉。期间快照被撤、
+ * 被新快照顶替或主动取消时，记下的代次一并作废，不会误撤别的快照。
+ */
+internal class SnapshotHandover {
+    private var pendingGeneration = 0
+
+    val isAwaiting: Boolean get() = pendingGeneration != 0
+
+    /** 换解码器：当前显示着快照就记下它的代次等新解码器首帧撤掉，返回是否需要等。 */
+    fun begin(currentGeneration: Int): Boolean {
+        pendingGeneration = if (currentGeneration > 0) currentGeneration else 0
+        return pendingGeneration != 0
+    }
+
+    /**
+     * 新解码器有一帧画完：只有这一帧消费时看到的代次和当前显示的那一代都还是正在等的那一代，
+     * 才返回要撤的代次并结束等待；否则返回 0。
+     */
+    fun frameDrawn(frameGeneration: Int, currentGeneration: Int): Int {
+        val pending = pendingGeneration
+        if (pending == 0 || pending != frameGeneration || pending != currentGeneration) return 0
+        pendingGeneration = 0
+        return pending
+    }
+
+    /** 等首帧超时：当前仍是正在等的那一代就返回它并结束等待，否则返回 0（快照已经变了，不动它）。 */
+    fun timeout(currentGeneration: Int): Int {
+        val pending = pendingGeneration
+        pendingGeneration = 0
+        return if (pending != 0 && pending == currentGeneration) pending else 0
+    }
+
+    /** 取消等待（快照已撤、换上新快照或解绑/销毁）。 */
+    fun cancel() {
+        pendingGeneration = 0
+    }
+}
+
+/**
  * GL 线程侧的撤快照时机（纯逻辑）。
  *
  * 纹理解析到新帧时记下当时显示的是哪一代快照，等这一帧真正画完再取出代次去撤。帧到了但着色器还没建好、
