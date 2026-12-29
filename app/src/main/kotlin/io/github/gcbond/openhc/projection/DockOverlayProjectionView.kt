@@ -426,6 +426,8 @@ class DockOverlayProjectionView @JvmOverloads constructor(
         // 旧解码器已经走了，不会再有它的首帧：撤掉可能为它挂的交接和超时，等新解码器接入时从接入时刻重新计时。
         cancelDecoderFirstFrameDeadline()
         snapshotHandover.cancel()
+        // 还没完成的占位快照请求是向旧解码器发的，旧解码器已释放就取消，别挡住后面新解码器的 Surface 绑定。
+        cancelPendingSnapshotRequest()
         Log.i(TAG, "解码器已释放：视图解绑旧引用（保留快照）")
     }
 

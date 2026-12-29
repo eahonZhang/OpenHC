@@ -491,6 +491,8 @@ class FloatingProjectionService : Service() {
                 switchingFromAttempt = 0
                 canvasSwitchRetries = 0
                 cancelCanvasTimeout()
+                // 快照请求还在途时会保留 awaitDecoderBeyond；重连不再开始，得把 Surface 交还给仍在的旧解码器。
+                projectionView?.abortReconnectWait()
                 projectionView?.endSnapshotFillTransition()
                 waitingText?.text = getString(R.string.floating_waiting)
             }
@@ -578,6 +580,7 @@ class FloatingProjectionService : Service() {
             // 其实新会话已经出画面了，只是没走到“比例匹配”分支：别再等超时把正常投屏停掉，先按当前画面等比显示。
             Log.w(TAG, "按悬浮框比例重连超时，但已有视频 ${ui.videoWidth}x${ui.videoHeight}（第 ${ui.attempt} 次连接），保留悬浮窗并停止等待")
             waitingText?.text = getString(R.string.floating_waiting)
+            projectionView?.abortReconnectWait()
             refresh()
             return
         }
