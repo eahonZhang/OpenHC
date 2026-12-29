@@ -517,20 +517,34 @@ class FloatingProjectionService : Service() {
             TAG,
             "开始按悬浮框 ${rect.width()}x${rect.height()} 重连画布：从第 $switchingFromAttempt 次连接切换到 ${switchingSpec}",
         )
-        wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}") {
-            // 无线侧没有受理（连接已结束/在收尾）：别空等到 30 秒超时，立刻取消等待并重新判断当前画面。
-            if (!canvasSwitching || canvasSwitchTimeout !== timeout) return@restartForCanvas
-            Log.w(TAG, "按悬浮框比例重连没有开始（无线连接已结束或在收尾），取消等待")
-            canvasSwitching = false
-            switchingSpec = null
-            switchingFromAttempt = 0
-            canvasSwitchRetries = 0
-            mainHandler.removeCallbacks(timeout)
-            canvasSwitchTimeout = null
-            projectionView?.endSnapshotFillTransition()
-            FloatingCanvas.current = null
-            waitingText?.text = getString(R.string.floating_waiting)
-            refresh()
+        val beginRestart: () -> Unit = {
+            if (canvasSwitching && canvasSwitchTimeout === timeout) {
+                wireless.restartForCanvas("悬浮框 ${rect.width()}x${rect.height()}") {
+                    // 无线侧没有受理（连接已结束/在收尾）：别空等到 30 秒超时，立刻取消等待并重新判断当前画面。
+                    if (!canvasSwitching || canvasSwitchTimeout !== timeout) return@restartForCanvas
+                    Log.w(TAG, "按悬浮框比例重连没有开始（无线连接已结束或在收尾），取消等待")
+                    canvasSwitching = false
+                    switchingSpec = null
+                    switchingFromAttempt = 0
+                    canvasSwitchRetries = 0
+                    mainHandler.removeCallbacks(timeout)
+                    canvasSwitchTimeout = null
+                    projectionView?.abortReconnectWait()
+                    projectionView?.endSnapshotFillTransition()
+                    FloatingCanvas.current = null
+                    waitingText?.text = getString(R.string.floating_waiting)
+                    refresh()
+                }
+            }
+        }
+        // 主界面已退到后台（视图 Surface 已销毁）时，旧解码器在离屏 GL 占位上。重连会先停掉旧连接、释放旧解码器，
+        // 而新会话要三四秒才能出画面；先趁旧解码器还在从占位取一帧旧画面盖住窗内，再开始重连，取不到就立刻重连。
+        val view = projectionView
+        val oldDecoder = wireless.decoder.value
+        if (view != null && oldDecoder != null) {
+            view.captureSnapshotBeforeReconnect(oldDecoder, fillSnapshot = true) { beginRestart() }
+        } else {
+            beginRestart()
         }
     }
 

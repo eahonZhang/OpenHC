@@ -428,6 +428,11 @@ class VideoDecoder @JvmOverloads constructor(
                     outputOnPlaceholder = true
                     if (switchOutputLocked(c, placeholderTarget)) {
                         Log.i(TAG, "没有视图 Surface，输出切到占位 Surface，继续解码")
+                        if (placeholderSnapshottable) {
+                            // 占位是离屏 GL 抓帧：顺手把缓存里的最后一帧也重放到占位上，之后进悬浮窗/切回时能直接取到
+                            // 旧画面做快照（手机画面不变时不发新帧，只等新帧占位会一直空着）。
+                            scheduleReplayLocked(c)
+                        }
                         return
                     }
                     if (placeholderSnapshottable) {
@@ -702,9 +707,13 @@ class VideoDecoder @JvmOverloads constructor(
         handler.postDelayed({ lock.withLock { replayLocked(c, generation, shownMark) } }, delayMs)
     }
 
-    /** 解码线程：flush 解码器，从缓存段首起重送，只上屏最后一帧。不能重放就保持原样，等手机的新帧。 */
+    /**
+     * 解码线程：flush 解码器，从缓存段首起重送，只上屏最后一帧。不能重放就保持原样，等手机的新帧。
+     * 输出在视图 Surface 上时最后一帧真正上屏；在可抓帧的 GL 占位上时重放帧画到占位上，留最新一帧做切回快照。
+     */
     private fun replayLocked(c: MediaCodec, generation: Int, shownMark: Long) {
-        if (closed || codec !== c || c === retiringCodec || generation != surfaceGeneration || outputOnPlaceholder) return
+        if (closed || codec !== c || c === retiringCodec || generation != surfaceGeneration) return
+        if (outputOnPlaceholder && !placeholderSnapshottable) return
         // 上一次重放刚 flush、还没重新开始：它的帧接下来就画到现在这个 Surface 上，不用再来一次。
         if (flushing) return
         if (freshFramesShown != shownMark) {
@@ -1471,10 +1480,14 @@ class VideoDecoder @JvmOverloads constructor(
                 }
                 ReplayTracker.REPLAY_LAST -> {
                     stats.onReplayDecoded()
+                    val where = when {
+                        visible -> "已上屏"
+                        outputOnPlaceholder && placeholderSnapshottable -> "已画到占位（留作切回快照）"
+                        else -> "没上屏（视图 Surface 已经没了）"
+                    }
                     Log.i(
                         TAG,
-                        "重放完成：最后一帧${if (visible) "已上屏" else "没上屏（视图 Surface 已经没了）"}，" +
-                            "重放 $replayFrames 帧用时 ${now() - replayStartedMs}ms",
+                        "重放完成：最后一帧$where，重放 $replayFrames 帧用时 ${now() - replayStartedMs}ms",
                     )
                 }
                 else -> stats.onReplayDecoded()
