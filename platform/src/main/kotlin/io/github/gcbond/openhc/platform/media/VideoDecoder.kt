@@ -406,7 +406,8 @@ class VideoDecoder @JvmOverloads constructor(
                     outputOnPlaceholder = false
                     val sps = codecSps
                     if (sps != null) {
-                        // 只收掉当前占位，同尺寸的后台预建留着继续用，别每次换视图 Surface 都丢掉重建。
+                        // 当前占位用的同尺寸 GL 抓帧器直接转作后台预建复用，别每次切回视图都销毁重建；
+                        // 同尺寸预建也留着。
                         closeActivePlaceholderKeepWarmLocked(sps.width, sps.height)
                         scheduleWarmPlaceholderLocked(sps.width, sps.height)
                     } else {
@@ -1356,19 +1357,40 @@ class VideoDecoder @JvmOverloads constructor(
     }
 
     /**
-     * 只收掉当前占位，后台预建 [warmGrabber] 同尺寸时留着复用，尺寸不同才释放。
-     * 用于切回视图 Surface、解码器安装这类输出在视图上的路径；彻底清理（关闭解码器、占位重建/尺寸变化等）
-     * 仍用 [closePlaceholderLocked]。只在锁内调用。
+     * 收掉当前占位，并把同尺寸的 GL 占位留给后台预建复用：当前正在用的 GL 抓帧器尺寸对得上就直接转成
+     * [warmGrabber]（切回视图后紧接着切走不用再销毁重建一颗），已有的预建同尺寸时也保留；私有格式占位、
+     * 尺寸不符的抓帧器或预建才异步释放。用于切回视图 Surface、解码器安装这类输出在视图上的路径；
+     * 彻底清理（关闭解码器、占位重建/尺寸变化等）仍用 [closePlaceholderLocked]。只在锁内调用。
      */
     private fun closeActivePlaceholderKeepWarmLocked(width: Int, height: Int) {
-        closeActivePlaceholderLocked()
-        warmGrabber?.let {
-            if (warmWidth != width || warmHeight != height) {
-                warmGrabber = null
-                warmWidth = 0
-                warmHeight = 0
-                it.releaseAsync()
-            }
+        val active = placeholderGrabber
+        val activeFits = active != null && placeholderWidth == width && placeholderHeight == height
+        if (active != null) {
+            placeholderGrabber = null
+            if (!activeFits) active.releaseAsync()
+        }
+        closePlaceholderReaderLocked()
+        placeholder = null
+        placeholderWidth = 0
+        placeholderHeight = 0
+        placeholderSnapshottable = false
+        placeholderTemporary = false
+        val warm = warmGrabber
+        val warmFits = warm != null && warmWidth == width && warmHeight == height
+        if (warm != null && !warmFits) {
+            warmGrabber = null
+            warmWidth = 0
+            warmHeight = 0
+            warm.releaseAsync()
+        }
+        if (active != null && activeFits) {
+            if (warm != null && warmFits && warm !== active) warm.releaseAsync()
+            // 上一轮隐藏时留在纹理里的帧已经过时，复用前清掉帧标记，下次切回占位等新帧上来再抓快照。
+            active.clearFrameForReuse()
+            warmGrabber = active
+            warmWidth = width
+            warmHeight = height
+            Log.i(TAG, "当前占位用的离屏 GL 抓帧转作后台预建，下次切走直接复用：${width}x$height")
         }
     }
 

@@ -262,6 +262,17 @@ internal class PlaceholderGrabber(private val width: Int, private val height: In
         return posted
     }
 
+    /**
+     * 抓帧器转为后台预建、等下次切到占位再复用时调用：清掉上一轮留在纹理里的帧标记，
+     * 下次切回占位要等新帧画上来才抓快照，不把上一轮隐藏时的旧帧当最新画面。任意线程可调。
+     */
+    fun clearFrameForReuse() {
+        if (closed) return
+        handler.post {
+            if (!closed) hasFrame = false
+        }
+    }
+
     /** 第一次抓帧时建好 FBO、离屏纹理和读回缓冲；尺寸固定，之后一直复用。 */
     private fun ensureRenderTarget() {
         if (fboName == 0) {
