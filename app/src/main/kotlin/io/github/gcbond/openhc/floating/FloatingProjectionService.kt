@@ -50,6 +50,7 @@ import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.wireless.WirelessController
 import io.github.gcbond.openhc.wireless.WirelessPhase
+import io.github.gcbond.openhc.wireless.WirelessStep
 import io.github.gcbond.openhc.wireless.WirelessUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -353,7 +354,7 @@ class FloatingProjectionService : Service() {
                 // 正在按悬浮框比例重连：新旧会话之间会短暂没有投屏，窗口要留着等新画面。
                 // 旧的最后一帧保持原样（别动 Dock 浮层和视图尺寸），否则等待期间画面会突然变样。
                 waitingText?.visibility = View.VISIBLE
-                waitingText?.text = getString(R.string.floating_reconnecting)
+                waitingText?.text = canvasSwitchWaitingText()
                 return
             }
             // 没有连接在投屏（投完了、断了、被停了）：悬浮窗没有存在的意义，自动收掉。
@@ -419,7 +420,20 @@ class FloatingProjectionService : Service() {
         }
         val showWaiting = !ui.firstFrame || canvasSwitching
         waitingText?.visibility = if (showWaiting) View.VISIBLE else View.GONE
-        if (canvasSwitching) waitingText?.text = getString(R.string.floating_reconnecting)
+        if (canvasSwitching) waitingText?.text = canvasSwitchWaitingText()
+    }
+
+    /**
+     * 按悬浮框重连期间的等待文案。手机在等用户确认（例如开着热点时手机弹出的确认框）时直接提示去手机上点，
+     * 免得一直只显示「正在按悬浮框重连手机…」让用户以为卡住了。主线程调用。
+     */
+    private fun canvasSwitchWaitingText(): String {
+        val step = wirelessState?.takeIf { it.phase != WirelessPhase.PROJECTING }?.step
+        return if (step == WirelessStep.CONFIRM_ON_PHONE) {
+            getString(R.string.wireless_hint_confirm_on_phone)
+        } else {
+            getString(R.string.floating_reconnecting)
+        }
     }
 
     /**
@@ -550,7 +564,7 @@ class FloatingProjectionService : Service() {
         switchingFromAttempt = wireless.state.value.projection.attempt
         cancelCanvasTimeout()
         waitingText?.visibility = View.VISIBLE
-        waitingText?.text = getString(R.string.floating_reconnecting)
+        waitingText?.text = canvasSwitchWaitingText()
         val timeout = Runnable { onCanvasSwitchTimeout() }
         canvasSwitchTimeout = timeout
         mainHandler.postDelayed(timeout, CANVAS_SWITCH_TIMEOUT_MS)
