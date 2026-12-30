@@ -155,6 +155,10 @@ class AudioPlayer(
     private val timestamp = AudioTimestamp()
     private var latencyAt = 0L
 
+    /** 上次的播放头位置和它从什么时候起没动（见 [checkStarved]）。 */
+    private var lastHead = -1L
+    private var headStuckSinceNanos = 0L
+
     /** 送进解码器、解出来的帧数：差值就是还在解码器里的。 */
     private var decoderInFrames = 0L
     private var decoderOutFrames = 0L
@@ -294,6 +298,8 @@ class AudioPlayer(
         trackFrameBytes = frameBytes
         framesWritten = 0
         playing = false
+        lastHead = -1L
+        headStuckSinceNanos = 0L
         latency = null
         applyVolume(true)
         emit(
@@ -383,13 +389,32 @@ class AudioPlayer(
         }
     }
 
-    /** 队列空了：AudioTrack 里也快放完时暂停，等重新攒够再放。 */
+    /**
+     * 队列空了：AudioTrack 里也快放完时暂停，等重新攒够再放。
+     *
+     * 有的车机在缓冲快空时读头会停在离尾部一小段距离不动，等不到「读头追上尾部」就永远算在出声，
+     * 导航、语音的焦点也一直不放。所以读头停住这么久也按放完处理。
+     */
     private fun checkStarved() {
         val t = track ?: return
         if (!playing || queue.bufferedFrames > 0) return
         val head = t.playbackHeadPosition.toLong() and UINT32
         val left = (framesWritten - head) and UINT32
-        if (left > trackRate.toLong() * LOW_WATER_MILLIS / 1000) return
+        if (left > trackRate.toLong() * LOW_WATER_MILLIS / 1000) {
+            if (head != lastHead) {
+                lastHead = head
+                headStuckSinceNanos = 0L
+                return
+            }
+            val now = System.nanoTime()
+            if (headStuckSinceNanos == 0L) headStuckSinceNanos = now
+            if (now - headStuckSinceNanos < HEAD_STUCK_NANOS) return
+        }
+        pauseAndStarve(t)
+    }
+
+    /** 暂停并当作放空：之后有新数据时 [writePcm] 会重新开始放。 */
+    private fun pauseAndStarve(t: AudioTrack) {
         t.pause()
         // 暂停后把音轨里还没播的残量丢掉：不丢的话，重新开始放时这块旧数据会被再送一遍，
         // 表现就是「同一句话重复好几遍」（实机踩到，微信语音通话尤其明显——它的数据断断续续，
@@ -402,6 +427,8 @@ class AudioPlayer(
         // flush 之后播放头归零，之后按 framesWritten 算积压要跟着重来。
         framesWritten = 0
         playing = false
+        lastHead = -1L
+        headStuckSinceNanos = 0L
         queue.onStarved()
         emit(Event.Starved(queue.starvations))
     }
@@ -562,6 +589,9 @@ class AudioPlayer(
 
         /** AudioTrack 里剩下不到这么多毫秒、队列又空着，就算放空。 */
         const val LOW_WATER_MILLIS = 10L
+
+        /** 队列空着、播放头这么久没动，就当作放完（见 [checkStarved]）。 */
+        const val HEAD_STUCK_NANOS = 250_000_000L
         const val INPUT_TIMEOUT_US = 10_000L
 
         /** 送进一帧后等它解出来的上限。 */
