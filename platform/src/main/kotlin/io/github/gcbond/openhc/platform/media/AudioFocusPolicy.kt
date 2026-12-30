@@ -453,7 +453,7 @@ class AudioFocusPolicy(private val systemDucks: Boolean) {
         // 手机现在再要焦点（还没出声）时不能刚拿到就放掉。从「这次申请」和「这次申请之后停声」里取较晚的。
         val stoppedAt = slot.soundStoppedAt
         val quietSince = maxOf(stoppedAt ?: 0L, slot.requestedAt)
-        val soundedThisRequest = stoppedAt != null && stoppedAt >= slot.requestedAt
+        val soundedThisRequest = stoppedAt != null && stoppedAt > slot.requestedAt
         // 手机还要焦点、且这次申请后一直没出声时按 WAIT；出过声又停了就按 HOLD 放，不管手机发没发「放弃」。
         return quietSince + if (slot.phoneWants && !soundedThisRequest) TRANSIENT_WAIT_MILLIS else TRANSIENT_HOLD_MILLIS
     }

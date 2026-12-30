@@ -238,6 +238,24 @@ class AudioFocusPolicyTest {
         assertEquals(emptyList(), policy.onTick(200_000))
     }
 
+    /** 手机本次申请与残留停声恰在同一毫秒：本次申请并未真正出声，应按 WAIT 而不是 HOLD 提前放掉。 */
+    @Test
+    fun stopSoundInTheSameMillisAsTheRequestStillWaits() {
+        val policy = AudioFocusPolicy(systemDucks = true)
+        val first = policy.granted(policy.soundStarted(nav, 0), 0)
+        assertEquals(listOf<Command>(Command.Request(nav, Gain.TRANSIENT_MAY_DUCK)), first)
+        policy.soundStopped(nav, 20_000)
+        assertEquals(listOf(Command.Abandon(nav)), policy.onTick(20_500))
+
+        assertEquals(listOf<Command>(Command.Request(nav, Gain.TRANSIENT_MAY_DUCK)), policy.phoneRequested(nav, 100_000))
+        assertEquals(emptyList(), policy.requestResult(nav, Result.GRANTED, 100_000))
+        assertEquals(emptyList(), policy.soundStarted(nav, 100_000))
+        assertEquals(emptyList(), policy.soundStopped(nav, 100_000))
+        assertEquals(100_000 + AudioFocusPolicy.TRANSIENT_WAIT_MILLIS, policy.nextDeadlineMillis)
+        assertEquals(emptyList(), policy.onTick(100_500))
+        assertEquals(listOf(Command.Abandon(nav)), policy.onTick(105_000))
+    }
+
     @Test
     fun anotherAppDuckingIsPassedToThePhoneAndDuckedLocallyOnlyOnOldSystems() {
         val old = AudioFocusPolicy(systemDucks = false)
