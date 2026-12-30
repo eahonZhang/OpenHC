@@ -168,6 +168,21 @@ class SocketRunnerTest {
     }
 
     @Test
+    fun everyThreadReportsItsChannelWhenItStarts() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { phone ->
+            val started: MutableList<SessionChannel?> = Collections.synchronizedList(ArrayList())
+            val session = ScriptedSession()
+            session.onStart = { listOf(SessionAction.Connect(1, SessionChannel.VIDEO, "127.0.0.1", phone.localPort)) }
+            session.onEof = { id -> session.end(SessionAction.Close(id)) }
+            val runner = runner(session, SocketRunner.Options(threadName = prefix, onThreadStart = { started += it; error("钩子出错也不影响") }))
+            phone.accept().use { }
+            assertTrue(runner.awaitTermination(5_000))
+            assertEquals(listOf<SessionChannel?>(null, SessionChannel.VIDEO), started.toList())
+            assertNull(runner.failure)
+        }
+    }
+
+    @Test
     fun udpSendsAndReceivesDatagrams() {
         DatagramSocket(InetSocketAddress("127.0.0.1", 0)).use { phone ->
             phone.soTimeout = 5_000

@@ -55,6 +55,11 @@ class SocketRunner(
         val threadName: String = "openhc-session",
         /** 执行器自己的诊断日志（不含收发的内容）。 */
         val log: (String) -> Unit = {},
+        /**
+         * 每个线程开始时在该线程上调一次：协议线程传 null，各连接的读线程传它的通道。调用方可以在这里按通道调线程优先级
+         * （本模块不引用安卓类）。抛出的异常忽略。
+         */
+        val onThreadStart: (SessionChannel?) -> Unit = {},
     ) {
         init {
             require(connectTimeoutMillis > 0) { "connectTimeoutMillis 必须为正" }
@@ -159,7 +164,10 @@ class SocketRunner(
             check(!started) { "start 只能调用一次" }
             started = true
         }
-        val thread = Thread({ runLoop() }, options.threadName)
+        val thread = Thread({
+            threadStarted(null)
+            runLoop()
+        }, options.threadName)
         thread.isDaemon = true
         loopThread = thread
         thread.start()
@@ -328,6 +336,7 @@ class SocketRunner(
                 }
                 return@newThread
             }
+            noDelay(socket)
             post(Input.Connected(action.id))
             readLoop(connection)
         }
@@ -336,6 +345,18 @@ class SocketRunner(
             return
         }
         thread.start()
+    }
+
+    /**
+     * 关掉 Nagle：车机往手机发的多是小包（触摸、按键、控制应答），等上一包被确认再攒着发会白白慢一个来回。
+     * 设不上也照常用。
+     */
+    private fun noDelay(socket: Socket) {
+        try {
+            socket.tcpNoDelay = true
+        } catch (e: IOException) {
+            // 照常用。
+        }
     }
 
     private fun write(action: SessionAction.Write) {
@@ -465,6 +486,7 @@ class SocketRunner(
             if (!listener.closed.get()) post(Input.Failed(action.id, "${action.channel.label}监听出错：${describe(e)}"))
             return
         }
+        noDelay(socket)
         val connection = ConnectionResource(action.acceptId, socket, options.buffersPerConnection, options.readBufferBytes)
         if (!register(connection, null)) {
             closeQuietly(socket)
@@ -566,9 +588,20 @@ class SocketRunner(
     }
 
     private fun newThread(channel: SessionChannel, id: Int, body: () -> Unit): Thread {
-        val thread = Thread(body, "${options.threadName}-${channel.name.lowercase()}-$id")
+        val thread = Thread({
+            threadStarted(channel)
+            body()
+        }, "${options.threadName}-${channel.name.lowercase()}-$id")
         thread.isDaemon = true
         return thread
+    }
+
+    private fun threadStarted(channel: SessionChannel?) {
+        try {
+            options.onThreadStart(channel)
+        } catch (e: Exception) {
+            // 调不了优先级也照常跑。
+        }
     }
 
     private companion object {

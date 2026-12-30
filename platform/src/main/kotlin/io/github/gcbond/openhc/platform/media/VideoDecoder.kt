@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Surface
@@ -330,7 +331,8 @@ class VideoDecoder @JvmOverloads constructor(
     var lastStats: VideoStats? = null
         private set
 
-    private val thread = HandlerThread("OpenHC-VideoDecoder").also { it.start() }
+    // 出帧、上屏节拍都在这个线程上，按画面级（紧急）优先级跑，车机别的应用忙时也少被耽搁。
+    private val thread = HandlerThread("OpenHC-VideoDecoder", Process.THREAD_PRIORITY_URGENT_DISPLAY).also { it.start() }
     private val handler = Handler(thread.looper)
     private val codecCallback = CodecCallback()
     private val renderListener = MediaCodec.OnFrameRenderedListener { c, _, _ ->

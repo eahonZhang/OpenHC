@@ -1167,7 +1167,11 @@ class WirelessController(context: Context) {
         val runner: SocketRunner = SocketRunner(
             bridge,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Wireless-$id", log = { Log.i(TAG, "[$id] 执行器：$it") }),
+            SocketRunner.Options(
+                threadName = "OpenHC-Wireless-$id",
+                log = { Log.i(TAG, "[$id] 执行器：$it") },
+                onThreadStart = SessionThreadPriority::apply,
+            ),
         )
         val causes = WirelessEndTracker()
         var touchNegotiated = false
