@@ -111,7 +111,7 @@ class AudioTuning(
         (if (cushionMillis > 0) "无线垫底 +${cushionMillis}ms、" else "") +
         "低延迟输出${if (lowLatency) "开" else "关"}、音乐声道 ${AudioStreamChoice.label(mediaStream)}、" +
         "导航声道 ${AudioStreamChoice.label(navigationStream)}" +
-        (if (keepLateData) "、留住晚到的数据（上限再加 ${LATE_HEADROOM_MILLIS}ms，不削峰）" else "")
+        (if (keepLateData) "、留住晚到的数据（目标之上再加 ${LATE_HEADROOM_MILLIS}ms，不削峰）" else "")
 
     companion object {
         const val MAX_EXTRA_DELAY_MILLIS = 1_000

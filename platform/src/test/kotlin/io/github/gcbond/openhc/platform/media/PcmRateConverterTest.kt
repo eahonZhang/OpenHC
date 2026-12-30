@@ -92,6 +92,22 @@ class PcmRateConverterTest {
     }
 
     @Test
+    fun resetStartsANewSegmentWithoutOldHistory() {
+        val previous = pcm(100, 1) { _, _ -> 30_000 }
+        val fresh = pcm(100, 1) { f, _ -> -20_000 + f }
+        val converter = PcmRateConverter(1)
+        converter.process(previous, 0, previous.size, 1.005)
+        converter.reset()
+        val length = converter.process(fresh, 0, fresh.size, 1.0)
+        assertEquals(98, length / 2, "reset 后按新段第一帧重新起头，固定晚两帧")
+        assertEquals(
+            samples(fresh, fresh.size, 1, 0).take(98),
+            samples(converter.output, length, 1, 0),
+            "不该把上一段声音的尾帧带进新段",
+        )
+    }
+
+    @Test
     fun controllerStaysAtOneInsideTheDeadband() {
         val c = DriftController(targetMillis = 400)
         var t = 0L

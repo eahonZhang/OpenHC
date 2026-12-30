@@ -461,6 +461,8 @@ class AudioPlayer(
         playing = false
         lastHead = -1L
         headStuckSinceNanos = 0L
+        // 音轨残量已清掉，插值器里上一段声音的尾帧和读位置小数也一并作废，免得带进重新起播的头几帧。
+        converter?.reset()
         queue.onStarved()
         drift?.onStall(nowMillis())
         emit(Event.Starved(queue.starvations))
