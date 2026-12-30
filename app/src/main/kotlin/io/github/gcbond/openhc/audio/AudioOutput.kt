@@ -24,6 +24,7 @@ import io.github.gcbond.openhc.platform.media.AudioTuning
 import io.github.gcbond.openhc.platform.media.AudioUsage
 import io.github.gcbond.openhc.platform.media.CallVolumeGate
 import io.github.gcbond.openhc.settings.AudioPreferences
+import io.github.gcbond.openhc.wireless.DebugOverrides
 import java.io.Closeable
 import java.util.EnumMap
 
@@ -164,6 +165,11 @@ internal class AudioOutput(
         val bornAt = SystemClock.elapsedRealtime()
         lateinit var player: AudioPlayer
         var packets = 0L
+
+        /** 上一包到达的本机时刻（毫秒）和它的时间戳、序号：停顿后恢复时记一行，分清是晚到的连续数据还是手机重新开播。 */
+        var lastArrivalMillis = 0L
+        var lastTimestamp = 0L
+        var lastSequence = 0
         private var sounding = false
         private var finished = false
 
@@ -300,6 +306,7 @@ internal class AudioOutput(
                 return
             }
             val stream = streamFor(packet, stale) ?: return
+            noteGap(stream, packet, now)
             val target = stream.player
             when (packet.codec) {
                 AudioCodec.PCM -> target.queuePcm(
@@ -315,7 +322,8 @@ internal class AudioOutput(
                     TAG,
                     "[$attemptId] ${stream.label()}已送进播放器 ${stream.packets} 包（静音 $muted$dup）；${target.latency ?: "延迟还没测到"}；" +
                         "起播压回丢 ${target.startTrimmedMillis}ms，削峰丢 ${target.trimmedMillis}ms（${target.trimmedChunks} 块），" +
-                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns",
+                        "突发超限丢 ${target.droppedMillis}ms，放空 ${target.starvations} 次$underruns" +
+                        (if (target.tuning.keepLateData) "，速度 ${"%.4f".format(java.util.Locale.ROOT, target.playbackSpeed)}" else ""),
                 )
             }
         }
@@ -473,9 +481,12 @@ internal class AudioOutput(
         // 纯音乐那套太厚又差一秒。纯听音乐时照旧，无线再多垫一点。
         val videoThin = videoActive && usage == AudioUsage.MEDIA
         val cushioned = wireless && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
+        // 垫了底的这两路留住晚到的数据（调试构建可以用 debug.openhc.audio_legacy 切回旧做法对照）。
+        // 视频时的音乐仍走 videoTuning（薄缓冲、保音画同步），不启用，保持原有行为。
+        val keepLate = cushioned && !DebugOverrides.legacyAudioBuffer
         val chosen = when {
             videoThin -> videoTuning
-            cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS)
+            cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS, keepLate = keepLate)
             else -> tuning
         }
         stream.player = AudioPlayer(format, stream, chosen, usage)
@@ -487,6 +498,29 @@ internal class AudioOutput(
                 "（按载荷判断是 ${packet.codec.label}，声明的是 ${info.codec.label}）；${stream.player.tuning}",
         )
         return stream
+    }
+
+    /**
+     * 这一路隔了 [GAP_LOG_MILLIS] 以上才来下一包时记一行：本机隔了多久、时间戳走了多少（按这一路的采样率折成毫秒）、
+     * 序号跳了多少。网络卡住后补来的数据时间戳走的和停顿差不多、序号连着；手机暂停或换歌后重新开播则不然。
+     * 用来在车上核对「留住晚到的数据」的判断规则。
+     */
+    private fun noteGap(stream: Stream, packet: AudioPacket, arrivedAt: Long) {
+        val previous = stream.lastArrivalMillis
+        if (previous != 0L && arrivedAt - previous >= GAP_LOG_MILLIS) {
+            val rate = packet.stream.sampleRate.coerceAtLeast(1)
+            val stampDelta = (packet.timestamp - stream.lastTimestamp) and 0xFFFF_FFFFL
+            val sequenceDelta = (packet.sequence - stream.lastSequence) and 0xFFFF
+            Log.i(
+                TAG,
+                "[$attemptId] ${stream.label()}隔了 ${arrivedAt - previous}ms 才来下一包：时间戳走了 $stampDelta" +
+                    "（按 ${rate}Hz 约 ${stampDelta * 1000 / rate}ms），序号跳 $sequenceDelta；" +
+                    "这时队列 ${stream.player.queuedMillis}ms、放空累计 ${stream.player.starvations} 次",
+            )
+        }
+        stream.lastArrivalMillis = arrivedAt
+        stream.lastTimestamp = packet.timestamp
+        stream.lastSequence = packet.sequence
     }
 
     private fun unsupported(stream: AudioStreamInfo, why: String): Stream? {
@@ -516,6 +550,9 @@ internal class AudioOutput(
 
         /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
         const val WIRELESS_CUSHION_MILLIS = 300
+
+        /** 同一路隔了这么久才来下一包就记一行（见 [noteGap]）：正常每包 5～21ms，网络停顿一次 100ms 以上。 */
+        const val GAP_LOG_MILLIS = 150L
 
         /** 控制连接上的声音这么久之内收到过，就算还在放。 */
         private const val CONTROL_AUDIO_ACTIVE_MS = 1_500L

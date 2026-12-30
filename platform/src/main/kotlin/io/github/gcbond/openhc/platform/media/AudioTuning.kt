@@ -8,6 +8,12 @@ package io.github.gcbond.openhc.platform.media
  * 「声音延后」[extraDelayMillis] 加在起播门槛、削峰目标和硬上限上：在最低配置之上多攒这么多，声音整体往后挪。
  * 无线垫底 [cushionMillis] 同样加在这三处，见 [withCushion]。
  * 另外带着媒体、导航两路各放到哪个声道（[AudioStreamChoice]，默认自动），建音轨时用（[streamFor]）。
+ *
+ * **留住晚到的数据**（[keepLateData]，无线时垫了底的音乐和导航两路用）：网络停顿后补来的数据是连续的，一块不丢，
+ * 留在队列里当余量，下一次同样长的停顿就被吸收；起播压回只用在隔了 [IDLE_RESTART_MILLIS] 以上的起播
+ * （换歌、暂停后继续时手机预先补发的那批），不做稳态削峰，硬上限放宽到目标之上 [LATE_HEADROOM_MILLIS]，
+ * 队列快空时提前到 [KEEP_LATE_LOW_WATER_MILLIS] 就暂停，免得音轨先放干。
+ * 多出来的延迟由播放器慢慢变速收回（见 [AudioPlayer]）。
  */
 class AudioTuning(
     /** 攒够这么多才开始放（欠载后重新起播也用它）。 */
@@ -36,6 +42,8 @@ class AudioTuning(
     val mediaStream: Int = AudioStreamChoice.AUTO,
     /** 导航播报那一路放到哪个声道（[AudioStreamChoice]）。 */
     val navigationStream: Int = AudioStreamChoice.AUTO,
+    /** 留住晚到的数据（见类说明）。默认关：有线、通话、提示音、视频时的音乐照旧按自己的缓冲做法。 */
+    val keepLateData: Boolean = false,
 ) {
     init {
         require(startMillis > 0 && startMillis <= targetMillis && targetMillis <= maxMillis) { "要求 0 < 起播 ≤ 削峰目标 ≤ 上限" }
@@ -59,7 +67,27 @@ class AudioTuning(
 
     fun targetFrames(sampleRate: Int): Int = framesFor(sampleRate, targetMillis + added)
 
-    fun maxFrames(sampleRate: Int): Int = framesFor(sampleRate, maxMillis + added)
+    fun maxFrames(sampleRate: Int): Int =
+        framesFor(sampleRate, if (keepLateData) targetMillis + added + LATE_HEADROOM_MILLIS else maxMillis + added)
+
+    /** 超过硬上限时丢到哪里：留住晚到的数据时只丢到目标之上 [LATE_HEADROOM_MILLIS] 的一半（一次跳约 1 秒），否则丢到上限。 */
+    fun overflowToFrames(sampleRate: Int): Int =
+        framesFor(sampleRate, if (keepLateData) targetMillis + added + LATE_HEADROOM_MILLIS / 2 else maxMillis + added)
+
+    /** 起播窗口照旧；留住晚到的数据时只用在隔了 [IDLE_RESTART_MILLIS] 以上的起播（见 [AudioJitterQueue.startTrimAfterIdleMillis]）。 */
+    val effectiveStartWindowMillis: Int get() = startWindowMillis
+
+    /** 起播压回只用在隔了这么久没来数据之后的起播；0 表示每次起播都压回（旧做法）。 */
+    val startTrimAfterIdleMillis: Int get() = if (keepLateData) IDLE_RESTART_MILLIS else 0
+
+    /** 稳态削峰：留住晚到的数据时不削（由变速收回）。 */
+    val steadyTrim: Boolean get() = !keepLateData
+
+    /** 队列空着、音轨里剩下不到这么多就暂停。 */
+    val lowWaterMillis: Int get() = if (keepLateData) KEEP_LATE_LOW_WATER_MILLIS else LOW_WATER_MILLIS
+
+    /** 目标延迟（毫秒，含声音延后和无线垫底）：变速往这里收。 */
+    val targetTotalMillis: Int get() = targetMillis + added
 
     private val added: Int get() = extraDelayMillis + cushionMillis
 
@@ -67,9 +95,9 @@ class AudioTuning(
      * 同样的参数再垫 [millis]。无线投屏时车机 WiFi 扫描要离开投屏所在的信道，一次停 0.1～0.3 秒（2026-11 比亚迪实车，
      * 系统应用要定位时触发）；声音走 TCP，数据不丢、只是晚到后一口气补来，多攒这么多就能扛过去不放空。
      */
-    fun withCushion(millis: Int): AudioTuning = AudioTuning(
+    fun withCushion(millis: Int, keepLate: Boolean = keepLateData): AudioTuning = AudioTuning(
         startMillis, targetMillis, maxMillis, trimHoldMillis, trimSpacingMillis, trimStepMillis, startWindowMillis,
-        trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream,
+        trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream, keepLate,
     )
 
     fun trimStepFrames(sampleRate: Int): Int = framesFor(sampleRate, trimStepMillis)
@@ -82,10 +110,23 @@ class AudioTuning(
         "上限 ${maxMillis + added}ms、音轨约 ${trackMillis}ms、声音延后 +${extraDelayMillis}ms、" +
         (if (cushionMillis > 0) "无线垫底 +${cushionMillis}ms、" else "") +
         "低延迟输出${if (lowLatency) "开" else "关"}、音乐声道 ${AudioStreamChoice.label(mediaStream)}、" +
-        "导航声道 ${AudioStreamChoice.label(navigationStream)}"
+        "导航声道 ${AudioStreamChoice.label(navigationStream)}" +
+        (if (keepLateData) "、留住晚到的数据（上限再加 ${LATE_HEADROOM_MILLIS}ms，不削峰）" else "")
 
     companion object {
         const val MAX_EXTRA_DELAY_MILLIS = 1_000
+
+        /** 留住晚到的数据时，硬上限在目标之上再留这么多：超过它（例如手机一口气补来几秒）才丢。 */
+        const val LATE_HEADROOM_MILLIS = 2_000
+
+        /** 队列空着、音轨里剩下不到这么多就算放空、暂停（照旧的低值）。 */
+        const val LOW_WATER_MILLIS = 10
+
+        /** 留住晚到的数据时提前暂停：赶在音轨放干之前停，免得放干的那一下咔哒。 */
+        const val KEEP_LATE_LOW_WATER_MILLIS = 40
+
+        /** 隔了这么久没来数据再起播，算手机暂停或换歌之后（一口气来的是预先补发的，可以压回）；更短的是网络停顿。 */
+        const val IDLE_RESTART_MILLIS = 2_000
 
         /** 毫秒换算成帧（向下取整，至少 1 帧）。 */
         fun framesFor(sampleRate: Int, millis: Int): Int = maxOf(1, (sampleRate.toLong() * millis / 1000).toInt())

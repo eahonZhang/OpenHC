@@ -10,6 +10,12 @@ internal object DebugOverrides {
      */
     val forceRfcommSdp: Boolean get() = property("debug.openhc.rfcomm_sdp") == "1"
 
+    /**
+     * `adb shell setprop debug.openhc.audio_legacy 1`：无线时音乐、导航两路切回旧的缓冲做法（起播压回、稳态削峰、
+     * 超上限就丢、不变速），和新做法对照。清空恢复新做法。下次连接生效。
+     */
+    val legacyAudioBuffer: Boolean get() = property("debug.openhc.audio_legacy") == "1"
+
     private fun property(key: String): String = try {
         Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as? String ?: ""
     } catch (e: ReflectiveOperationException) {

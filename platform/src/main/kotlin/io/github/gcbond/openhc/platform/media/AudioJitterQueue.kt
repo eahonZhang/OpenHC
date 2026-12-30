@@ -9,12 +9,15 @@ import kotlin.concurrent.withLock
  * 播放前的缓冲（纯逻辑，不引用安卓类，可在电脑上测）：生产者（协议线程）[offer]，播放线程 [take]。
  *
  * - **起播**：攒到 [startFrames] 才开始放出数据，之后来多少放多少；
- * - **积压（突发）**：放进来后超过 [maxFrames] 就从最旧的块丢起，丢到不超过 [targetFrames]；
+ * - **积压（突发）**：放进来后超过 [maxFrames] 就从最旧的块丢起，丢到不超过 [overflowToFrames]（默认 [maxFrames]）；
  * - **起播突发**：起播（含放空后重新起播）后 [startWindowMillis] 之内，每次取数时队列高于 [targetFrames] 就直接
  *   从最旧的丢起压回目标（丢到不低于目标为止），不等下面的持续时间：手机开播时常一口气补发一批；
  * - **积压（稳态削峰）**：每次取走一块后看队列，仍高于 [targetFrames] 且已经持续 [trimHoldMillis]，就从最旧的丢起，
  *   每次最多丢约 [trimStepFrames]（至少一块），两次之间至少隔 [trimSpacingMillis]，一点点压回目标，免得听起来
  *   断一大截。看取走之后的低点，正常的一进一出不会触发；
+ * - [startTrimAfterIdleMillis] 大于 0 时，起播压回只用在「上一包到现在隔了至少这么久」的起播（第一次起播、手机暂停或
+ *   换歌之后）：那时一口气来的是手机预先补发的；短暂停顿后放空、补来的是晚到的连续数据，不压回；
+ * - [steadyTrim] 为 false 时不做稳态削峰（交给调用方变速收回）；
  * - **欠载**：播放线程发现输出快放空了调 [onStarved]，回到攒数据的状态，重新攒够 [startFrames] 再放。
  *   手机暂停播放、网络卡顿都会走到这里。
  *
@@ -28,6 +31,9 @@ class AudioJitterQueue(
     val trimSpacingMillis: Long = 200,
     val trimStepFrames: Int = 1,
     val startWindowMillis: Long = 0,
+    val steadyTrim: Boolean = true,
+    val startTrimAfterIdleMillis: Long = 0,
+    val overflowToFrames: Int = maxFrames,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
     class Chunk(val data: ByteArray, val frames: Int)
@@ -47,6 +53,12 @@ class AudioJitterQueue(
     /** 最近一次起播（开始往外放）的时刻；起播窗口过了置 null。 */
     private var releasedAt: Long? = null
 
+    /** 上一包放进来的时刻；还没有过为 null。 */
+    private var lastOfferAt: Long? = null
+
+    /** 这次起播之前隔了多久没来数据，够不够 [startTrimAfterIdleMillis]（决定起播窗口压不压回）。 */
+    private var idleBeforeStart = true
+
     /** 取走之后仍高于目标是从什么时候开始的；不高于目标时为 null。 */
     private var aboveSince: Long? = null
     private var lastTrim: Long? = null
@@ -56,6 +68,8 @@ class AudioJitterQueue(
         require(startFrames <= targetFrames && targetFrames <= maxFrames) { "要求 起播门槛 ≤ 目标 ≤ 上限" }
         require(trimHoldMillis >= 0 && trimSpacingMillis >= 0 && startWindowMillis >= 0) { "削峰的时间不能为负" }
         require(trimStepFrames > 0) { "每次削峰的帧数必须为正" }
+        require(startTrimAfterIdleMillis >= 0) { "空闲起播时间不能为负" }
+        require(overflowToFrames in targetFrames..maxFrames) { "超上限时丢到的水位要在目标和上限之间" }
     }
 
     /** 还没被取走的帧数。 */
@@ -87,19 +101,24 @@ class AudioJitterQueue(
     }
 
     private fun add(chunk: Chunk): Long {
+        val now = clockNanos()
+        if (!releasing) {
+            val last = lastOfferAt
+            if (last == null || now - last >= TimeUnit.MILLISECONDS.toNanos(startTrimAfterIdleMillis)) idleBeforeStart = true
+        }
+        lastOfferAt = now
         chunks.addLast(chunk)
         val frames = chunk.frames
         buffered += frames
         var droppedNow = 0L
         if (buffered > maxFrames) {
-            // 只丢到**上限**为止，不要一次砍回目标值。
-            //
+            // 超过硬上限才丢：从最旧的丢起，丢到 [overflowToFrames]（默认 [maxFrames]）为止，至少留下刚放进来的这一块。
             // 以前丢到 [targetFrames]：视频突发一下堆进几秒，就从最旧丢掉一大半，
             // 听感是「声音没了、然后跳过一大段」。可这些数据 TCP 一个字节都没丢，
             // 只是晚到几十毫秒到一两秒，本来全能播出来。
             // 现在只砍掉超过上限的部分，多出来的照样播，代价只是延迟高一点。
             // 平均到达速率和播放速率相等，突发堆进来的量会自己排空，不会永久堆积。
-            while (buffered > maxFrames && chunks.size > 1) {
+            while (buffered > overflowToFrames && chunks.size > 1) {
                 val old = chunks.removeFirst()
                 buffered -= old.frames
                 droppedNow += old.frames
@@ -108,7 +127,8 @@ class AudioJitterQueue(
         }
         if (!releasing && buffered >= startFrames) {
             releasing = true
-            releasedAt = clockNanos()
+            releasedAt = if (idleBeforeStart) now else null
+            idleBeforeStart = false
         }
         if (releasing) ready.signalAll()
         return droppedNow
@@ -162,7 +182,7 @@ class AudioJitterQueue(
 
     /** 取走一块之后：长期高于目标就从最旧的丢起，每次最多约 [trimStepFrames]（至少留一块）。只在持锁时调用。 */
     private fun trimIfStuckHigh() {
-        if (buffered <= targetFrames) {
+        if (!steadyTrim || buffered <= targetFrames) {
             aboveSince = null
             return
         }

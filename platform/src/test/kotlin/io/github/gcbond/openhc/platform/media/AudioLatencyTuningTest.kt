@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.platform.media
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -52,6 +53,29 @@ class AudioLatencyTuningTest {
         assertTrue("无线垫底 +300ms" in tuning.toString() && "声音延后 +100ms" in tuning.toString(), tuning.toString())
         assertTrue("无线垫底" !in user.toString())
         assertFailsWith<IllegalArgumentException> { user.withCushion(-1) }
+    }
+
+    @Test
+    fun wirelessKeepLateRaisesTheCapAndTurnsOffSteadyTrim() {
+        val user = AudioTuning(extraDelayMillis = 100)
+        val tuning = user.withCushion(300, keepLate = true)
+        // 目标 100 + 100 + 300 = 500ms：硬上限再加 2 秒，撞上限只丢到目标之上 1 秒。
+        assertEquals(500, tuning.targetTotalMillis)
+        assertEquals(AudioTuning.framesFor(48_000, 500 + AudioTuning.LATE_HEADROOM_MILLIS), tuning.maxFrames(48_000))
+        assertEquals(AudioTuning.framesFor(48_000, 500 + AudioTuning.LATE_HEADROOM_MILLIS / 2), tuning.overflowToFrames(48_000))
+        assertEquals(AudioTuning.KEEP_LATE_LOW_WATER_MILLIS, tuning.lowWaterMillis)
+        assertFalse(tuning.steadyTrim)
+        assertEquals(AudioTuning.IDLE_RESTART_MILLIS, tuning.startTrimAfterIdleMillis)
+        assertEquals(tuning.startWindowMillis, tuning.effectiveStartWindowMillis)
+        assertTrue("留住晚到的数据" in tuning.toString(), tuning.toString())
+        // 不开时和原来的做法一模一样。
+        val old = user.withCushion(300, keepLate = false)
+        assertEquals(AudioTuning.framesFor(48_000, 300 + 100 + 300), old.maxFrames(48_000))
+        assertEquals(old.maxFrames(48_000), old.overflowToFrames(48_000), "超上限只丢到上限")
+        assertEquals(AudioTuning.LOW_WATER_MILLIS, old.lowWaterMillis)
+        assertTrue(old.steadyTrim)
+        assertEquals(0, old.startTrimAfterIdleMillis)
+        assertTrue("留住晚到的数据" !in old.toString())
     }
 
     @Test
