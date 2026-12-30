@@ -423,6 +423,22 @@ class SocketRunnerTest {
     }
 
     @Test
+    fun closeWaitsForProtocolThreadExit() {
+        repeat(100) {
+            lateinit var protocol: Thread
+            val session = ScriptedSession()
+            session.onStart = {
+                protocol = Thread.currentThread()
+                emptyList()
+            }
+            val runner = runner(session)
+            runner.close()
+            assertTrue(!protocol.isAlive, "close 返回时协议线程仍在运行")
+            assertTrue(runner.awaitTermination(0))
+        }
+    }
+
+    @Test
     fun closeBeforeStartIsHarmless() {
         val runner = SocketRunner(ScriptedSession(), { }, SocketRunner.Options(threadName = prefix))
         runner.close()
