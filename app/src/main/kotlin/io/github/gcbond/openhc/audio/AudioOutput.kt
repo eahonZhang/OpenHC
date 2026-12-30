@@ -102,8 +102,11 @@ internal class AudioOutput(
     /** 因为数据连接已经在送、丢掉控制连接那一路声音的包数（只记第一包和统计行）。 */
     private var supersededPackets = 0L
 
-    /** 手机报的通话状态。挂断后手机还可能继续往通话那一路送数据，见 [handleCallPhase]。 */
-    private var callPhase = PhoneCallPhase.IDLE
+    /**
+     * 手机报的通话状态；没收到过通话消息时为 null，保持原有播放行为。
+     * 只有在手机明确报过挂断（IDLE）之后，才认为通话声道该关，见 [handleCallPhase]。
+     */
+    private var callPhase: PhoneCallPhase? = null
 
     /** 挂断后忽略掉的通话/铃声包数（只为日志）。 */
     private var droppedCallPackets = 0L
