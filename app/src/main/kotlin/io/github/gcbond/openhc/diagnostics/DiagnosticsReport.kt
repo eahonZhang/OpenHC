@@ -45,7 +45,9 @@ internal object DiagnosticsReport {
             ("手机要开声音" in line && "ParaAudio=" in line) ||
             ("控制连接声音第" in line && "开头 " in line) ||
             "PCM 头（第 " in line ||
-            ("头部 " in line && ("SETUP" in line || "麦克风" in line))
+            // 头部里的协商参数（会话号、端口、加密算法）是排查要用的，保留；只有原始十六进制头部（认不出协议时兜底的
+            // hex）整行丢弃——正常协商头部的值都是短数字或枚举，不会命中长 hex 特征。
+            ("头部 " in line && HEX_RUN.containsMatchIn(line.substringAfter("头部 ", "")))
 
     /**
      * 这一行（`logcat -v threadtime` 格式）是不是 [pid] 这个进程打的。不是日志行的（例如「--------- beginning of main」）算是。
@@ -97,6 +99,9 @@ internal object DiagnosticsReport {
 
     /** 冒号分隔的 6 段地址；前后紧挨着别的十六进制段的不算（例如更长的 IPv6 地址）。 */
     private val MAC = Regex("(?<![0-9A-Fa-f])(?<![0-9A-Fa-f]:)[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}(?!:?[0-9A-Fa-f])")
+
+    /** 连续 24 位以上十六进制：原始头部（`；头部 <hex>`）的特征，正常协商参数都是短数字或枚举。 */
+    private val HEX_RUN = Regex("[0-9A-Fa-f]{24}")
 
     private val KEEP = setOf("00:00:00:00:00:00", "02:00:00:00:00:00", "ff:ff:ff:ff:ff:ff")
 }

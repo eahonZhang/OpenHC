@@ -46,9 +46,14 @@ class DiagnosticsReportTest {
             "UnhandledDeviceData(module=1, type=17, 7 字节：private)",
             "控制连接声音第 1 组：组头 2 字节、PCM 8 字节，开头 private",
             "PCM 头（第 1 包）：private",
-            "手机应答 SETUP：头部 Test: private",
+            "通话下行认不出分帧：没有同步字节；头部 0123456789abcdef0123456789abcdef0123456789abcdef",
         )
-        for (line in legacy) assertFalse("private" in DiagnosticsReport.redact("OpenHC: $line"))
+        for (line in legacy) assertFalse("private" in DiagnosticsReport.redact("OpenHC: $line") || "0123456789abcdef01234567" in DiagnosticsReport.redact("OpenHC: $line"))
+        // 头部里的协商参数（会话号、端口、加密算法）是排查要用的，原样保留。
+        val negotiation = "手机应答 SETUP（10ms 后）：DMSDP/1.0 200 OK；头部 CSeq: 2；ServiceID: speaker1；DataSessionID: 201348910；Transport: RTP/AVP/UDP;unicast;client_port=25724--1"
+        assertEquals("OpenHC: $negotiation", DiagnosticsReport.redact("OpenHC: $negotiation"))
+        val mic = "手机发来麦克风 SETUP（client_port=57693），开数据端口；头部 CSeq: 2；CryptoAlg: aes128-ctr"
+        assertEquals("OpenHC: $mic", DiagnosticsReport.redact("OpenHC: $mic"))
         val summary = "UnhandledDeviceData(module=1, type=17, 7 字节)"
         assertEquals(summary, DiagnosticsReport.redact(summary))
     }
