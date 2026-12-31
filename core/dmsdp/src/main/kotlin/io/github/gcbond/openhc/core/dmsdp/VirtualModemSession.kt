@@ -681,7 +681,8 @@ internal class VirtualModemSession(
         val cseq = message.header(CSEQ) ?: return
         val stream = setups.remove(cseq) ?: return
         if (message.statusCode == STATUS_CODE_OK) {
-            stream.state = State.LISTENING
+            // SETUP 200 可能晚于数据端口连上（已 STREAMING），别把状态回退到 LISTENING。
+            if (stream.state != State.STREAMING) stream.state = State.LISTENING
         } else {
             note("手机没有接受虚拟 Modem 的 SETUP（${message.startLine.take(48)}）")
             if (stream === speaker) {

@@ -541,6 +541,8 @@ internal class AudioOutput(
 
     private fun stopSession(dataSessionId: String, why: String) {
         val stopped = synchronized(lock) {
+            // 号码可能被手机复用：会话结束时一并撤销「格式放不了」的标记。
+            unsupportedSessions.remove(dataSessionId)
             val gone = streams.values.filter { it.key.dataSessionId == dataSessionId }
             for (stream in gone) streams.remove(stream.key)
             gone
