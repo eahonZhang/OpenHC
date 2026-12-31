@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.core.dmsdp
 import io.github.gcbond.openhc.core.common.hexToBytes
 import io.github.gcbond.openhc.core.common.identity.HostIdentity
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
+import io.github.gcbond.openhc.core.dmsdp.audio.MicStreamListener
 import java.security.SecureRandom
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -122,8 +123,9 @@ internal fun encryptedSession(
     nowMillis: Long = 100_000,
     select: String = "",
     audio: AudioStreamListener = AudioStreamListener.NONE,
+    mic: MicStreamListener = MicStreamListener.NONE,
 ): Pair<DmsdpSession, List<DmsdpOutput>> {
-    val session = DmsdpSession(config, Synthetic.KEY, random, audio)
+    val session = DmsdpSession(config, Synthetic.KEY, random, audio, mic)
     session.feed(DmsdpChannel.SESSION, hex(CrossVectors.SESSION_NEG_REQUEST))
     session.controlListenerReady(40001)
     session.onConnected(DmsdpChannel.CONTROL, nowMillis)

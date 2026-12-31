@@ -2,6 +2,8 @@ package io.github.gcbond.openhc.core.dmsdp
 
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioEvent
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
+import io.github.gcbond.openhc.core.dmsdp.audio.MicEvent
+import io.github.gcbond.openhc.core.dmsdp.audio.MicStreamListener
 import kotlin.test.Test
 import kotlin.test.assertSame
 import kotlin.test.assertEquals
@@ -72,6 +74,40 @@ class VirtualModemFlowTest {
         assertEquals(42002, packet.port)
         request("SET_PARAMETER", "", "msdp_trigger_method: TEARDOWN\r\n")
         assertFalse(session.virtualModemUplinkActive)
+    }
+
+    @Test
+    fun uplinkSummaryCountsBytesDropsAndMillis() {
+        val micEvents = mutableListOf<MicEvent>()
+        val receiver = encryptedSession(
+            Synthetic.config(virtualModem = DmsdpConfig.VirtualModem()),
+            mic = object : MicStreamListener {
+                override fun onMicEvent(event: MicEvent) {
+                    micEvents.add(event)
+                }
+            },
+        ).first
+        fun feed(method: String, extra: String, body: String = "", cseq: Int = 30): List<DmsdpOutput> {
+            val headers = "$method * DMSDP/1.0\r\nCSeq: $cseq\r\nServiceID: virmodemmic1\r\n" +
+                "ServiceType: 9\r\nDataSessionID: -62\r\nSimple: 1\r\n$extra"
+            return receiver.feed(DmsdpChannel.CONTROL, phone.encryptedText(headers + "Content-Length: " + body.length + "\r\n\r\n" + body))
+        }
+        assertTrue(DmsdpAction.OpenVirtualModemMic in feed("SET_PARAMETER", "", "msdp_trigger_method: OPTIONS\r\n"))
+        receiver.virtualModemMicReady(42100)
+        feed("SETUP", "Transport: RTP/AVP/UDP;unicast;client_port=42100--1\r\n", cseq = 31)
+        assertTrue(receiver.virtualModemUplinkActive)
+        // 长度为 0 的 AAC 帧不合法：丢掉并计数（上行编码默认 AAC，见 micParameters）。
+        assertEquals(0, receiver.sendMicAudio(ByteArray(0), 0, 0, 100020L).count { it is DmsdpAction.SendVirtualModemMic })
+        // 一个 AAC 帧（1024 采样 ≈ 21ms）：一个 RTP 包；线上字节含帧头与 IV。
+        val sent = receiver.sendMicAudio(ByteArray(100), 0, 100, 100030L).filterIsInstance<DmsdpAction.SendVirtualModemMic>()
+        assertEquals(1, sent.size)
+        assertEquals(42100, sent.single().port)
+        feed("SET_PARAMETER", "", "msdp_trigger_method: TEARDOWN\r\n", cseq = 32)
+        val summary = micEvents.filterIsInstance<MicEvent.Stopped>().single().summary
+        assertEquals(1L, summary.packets)
+        assertTrue(summary.bytes > 0)
+        assertEquals(21L, summary.audioMillis)
+        assertEquals(1L, summary.dropped)
     }
 
     @Test

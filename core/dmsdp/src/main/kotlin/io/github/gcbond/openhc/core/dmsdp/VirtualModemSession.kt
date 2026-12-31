@@ -83,6 +83,12 @@ internal class VirtualModemSession(
         /** 上行已送出的包数（只用于日志）。 */
         var uplinkPackets = 0L
 
+        /** 上行已送出的线上字节数（打好的 RTP 包，含帧头、IV；结束汇总用）。 */
+        var uplinkBytes = 0L
+
+        /** 上行因没开始推流、没端口、块不完整而丢掉的声音块数（结束汇总用）。 */
+        var uplinkDropped = 0L
+
         /** 「没有收端端口」已经记过一次。 */
         var uplinkPortNoted = false
 
@@ -177,7 +183,7 @@ internal class VirtualModemSession(
 
     /** 通话上行正在推流（有会话、手机连上了、有收端端口）：此时 [DmsdpSession.sendMicAudio] 的声音走这里。 */
     val uplinkStreaming: Boolean
-        get() = mic?.let { it.state == State.STREAMING && it.clientPort != 0 } == true
+        get() = mic?.state == State.STREAMING && mic?.clientPort != 0
 
     /** 本机发出、还没收到应答的 SETUP：CSeq 文本 → 会话。 */
     private val setups = HashMap<String, Stream>()
@@ -438,6 +444,7 @@ internal class VirtualModemSession(
                     stream.uplinkStateNoted = true
                     note("通话上行还没开始推流（state=${stream.state}），声音暂时丢掉")
                 }
+                stream.uplinkDropped++
                 return
             }
             val packetizer = stream.uplink ?: return
@@ -447,6 +454,7 @@ internal class VirtualModemSession(
                     stream.uplinkPortNoted = true
                     note("通话上行没有手机的收端端口，声音丢掉（之后同类不再记）")
                 }
+                stream.uplinkDropped++
                 return
             }
             val parameters = stream.uplinkParameters ?: micParameters(stream).also { stream.uplinkParameters = it }
@@ -455,15 +463,23 @@ internal class VirtualModemSession(
             when (parameters.codec) {
                 MicCodec.AAC -> {
                     // 一个 AAC 帧（带 ADTS 头）一个包，时间戳按 1024 采样推进。
-                    if (length !in 1..MicPacketizer.MAX_AAC_FRAME) return
-                    out.add(DmsdpAction.SendVirtualModemMic(phoneIp, port, packetizer.aac(data, offset, length, timestamp)))
+                    if (length !in 1..MicPacketizer.MAX_AAC_FRAME) {
+                        stream.uplinkDropped++
+                        return
+                    }
+                    val frame = packetizer.aac(data, offset, length, timestamp)
+                    out.add(DmsdpAction.SendVirtualModemMic(phoneIp, port, frame))
+                    stream.uplinkBytes += frame.size
                     stream.uplinkSamples += AAC_FRAME_SAMPLES
                     sent = 1
                 }
                 MicCodec.PCM -> {
                     val frameBytes = parameters.frameBytes
                     val usable = length - length % frameBytes
-                    if (usable <= 0) return
+                    if (usable <= 0) {
+                        stream.uplinkDropped++
+                        return
+                    }
                     val chunk = MicPacketizer.MAX_PCM_BUFFER - MicPacketizer.MAX_PCM_BUFFER % frameBytes
                     var at = 0
                     while (at < usable) {
@@ -471,6 +487,7 @@ internal class VirtualModemSession(
                         val ts = stream.uplinkBase + stream.uplinkSamples * 90_000L / parameters.sampleRate
                         for (frame in packetizer.pcm(data, offset + at, n, ts)) {
                             out.add(DmsdpAction.SendVirtualModemMic(phoneIp, port, frame))
+                            stream.uplinkBytes += frame.size
                             sent++
                         }
                         stream.uplinkSamples += (n / frameBytes).toLong()
@@ -519,20 +536,20 @@ internal class VirtualModemSession(
         stream.uplinkParameters = null
         stream.uplink = null
         try {
-            micListener.onMicEvent(MicEvent.Stopped(parameters, MicEndReason.PEER_CLOSED, summaryOf(stream)))
+            micListener.onMicEvent(MicEvent.Stopped(parameters, MicEndReason.PEER_CLOSED, summaryOf(stream, parameters)))
         } catch (e: RuntimeException) {
             note("通知麦克风停止采集出错：${e.javaClass.simpleName}：${e.message}")
         }
     }
 
-    private fun summaryOf(stream: Stream): MicSummary = MicSummary(
+    private fun summaryOf(stream: Stream, parameters: MicParameters): MicSummary = MicSummary(
         dataSessionId = stream.sessionId,
         serverPort = stream.serverPort,
         connected = stream.state == State.STREAMING,
         packets = stream.uplinkPackets,
-        bytes = 0,
-        audioMillis = 0,
-        dropped = 0,
+        bytes = stream.uplinkBytes,
+        audioMillis = stream.uplinkSamples * 1000 / parameters.sampleRate,
+        dropped = stream.uplinkDropped,
     )
 
     /** 整个设备会话结束。 */
