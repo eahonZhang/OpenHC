@@ -4,45 +4,13 @@
 
 | 子包 | 职责 |
 |---|---|
-| `usb` | 识别插入的华为手机、申请 USB 权限、发 carInfo 控制传输、手机切成 USB 网卡后抢占接口 |
-| `net` | USB 网卡数据面：NTB16 组帧/拆帧、以太网/ARP/IPv4 最小处理、经 `VpnService` 建的 TUN 与系统 TCP 栈对接 |
+| `usbbt` | USB 蓝牙适配（HCI/L2CAP/RFCOMM/SDP），无线连接前的蓝牙通道 |
 | `media` | 视频 MediaCodec 解码上屏、触摸换算、屏幕刷新率；音频 AudioTrack 播放（`AudioPlayer`）和音频焦点（`AudioFocusController`）；车机麦克风采集（`MicCapture`、`MicAacEncoder`）；车机媒体键（媒体按钮会话 `MediaKeySession`、转发规则 `MediaKeyForwarder`） |
 | `bluetooth` | 无线连接用的经典蓝牙：RFCOMM 服务端（`RfcommServer`）、读监听的实际通道号（`RfcommChannel`）、蓝牙开关状态；无线自动回连用的 BLE 广播（`BleBeacon`）和 GATT 服务端（`BeaconGattServer`）；补一次 LE 配对的入口（`LePairingPeripheral`） |
 | `wifi` | 无线连接用的 WiFi：车机开本地热点（`LocalHotspotOwner`，规则在 `LocalHotspotRules`）、WiFi 现状（`WifiStatus`）、MAC 地址的整理与打码（`MacText`） |
 
 能脱离安卓独立测试的纯逻辑（例如 NTB16、ARP 应答、校验和）写成不引用安卓类的普通类，
 放在本模块 `src/test` 里用 JVM 单元测试覆盖。
-
-## 有线连接怎么用
-
-1. 先拿 VPN 授权：`VpnConsent.check(context)`，需要时用 Activity 拉起返回的 Intent（授权是持久的）。
-   没授权就开始会话，会以 `VPN_CONSENT_REQUIRED` 结束，且不会发 carInfo。
-2. 开会话：
-
-   ```kotlin
-   val session = WiredSession(context, WiredSessionConfig(carInfo, carAddress), object : WiredSession.Callback {
-       override fun onStateChanged(state: WiredState) { /* 会话线程上调用，界面自己切主线程 */ }
-       override fun onNetworkReady(network: WiredNetwork) {
-           server = network.bindServerSocket(port) // 与 carInfo 里的端口一致；返回后才开始收发
-       }
-   })
-   session.start()
-   ```
-
-   `carAddress` 必须与 carInfo 里写的车机地址一致。`onNetworkReady` 之后在自己的线程上 `server.accept()`，
-   拿到的 Socket 就是手机的第一条 TCP 连接（控制通道）。
-
-   carInfo 里的端口要在开会话前定好，监听有两种开法：
-   - 在 `onNetworkReady` 里用 `bindServerSocket` 绑到车机地址（如上）：只有经 USB 网卡能连到；
-     但万一 bind 失败，会话以 `ERROR` 结束，而这次插入的 carInfo 已经用掉，要拔插重来。
-     所以端口最好在开会话前先试绑一次确认可用。
-   - 开会话前先在通配地址上 bind 好监听，把它的端口写进 carInfo，`onNetworkReady` 里什么都不用做：
-     不会 bind 失败，但车机别的网卡上也能连到这个端口，只能靠协议层的认证把关。
-3. 结束：`session.stop()`。会话结束后不会自己重来。`Ended.replugRequired` 为 true 时要提示用户拔线、
-   等 5 秒以上再插，**不要马上自动开新会话**：会话结束后约 1.5 秒手机会自己退回普通状态，
-   这时再发 carInfo 手机不理（实测），新会话只会白弹一次授权框、再空等到超时。
-
-VpnService 已在本模块清单里声明，合并进应用后自动生效；TUN 只路由车机所在网段、只对本应用生效，不影响车机自己上网。
 
 ## 无线连接用到的蓝牙和 WiFi
 

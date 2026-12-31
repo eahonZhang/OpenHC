@@ -507,9 +507,9 @@ internal class AudioOutput(
 
     /**
      * 这一路隔了 [GAP_LOG_MILLIS] 以上才来下一包时记一行：本机隔了多久、RTP 时间戳走了多少、序号跳了多少。
-     * 网络卡住后补来的数据序号连着；手机暂停或换歌后重新开播则不然，用来在车上核对「留住晚到的数据」的判断规则。
-     * 实测手机 RTP 时间戳并不按本路 sampleRate 匀速走（长停顿下约 90 单位/ms，短抖动下远低于本机间隔），
-     * 所以只记原始增量与平均每毫秒速率，不折算成毫秒，免得误导。
+     * 实车日志里手机停流/静默与短抖动时序号都可能只跳 1，不能靠序号区分；能区分的是时间戳速率：
+     * 长停顿下手机音频时钟仍在连续走（约 90 单位/ms），短抖动补发的晚到数据则远低于本机间隔。
+     * 因为时间戳并不按本路 sampleRate 匀速走，只记原始增量与平均每毫秒速率，不折算成毫秒，免得误导。
      */
     private fun noteGap(stream: Stream, packet: AudioPacket, arrivedAt: Long) {
         val previous = stream.lastArrivalMillis

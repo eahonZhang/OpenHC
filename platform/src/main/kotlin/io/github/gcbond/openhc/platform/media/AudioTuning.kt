@@ -3,7 +3,8 @@ package io.github.gcbond.openhc.platform.media
 /**
  * 播放缓冲的参数（纯逻辑，可在电脑上测）：毫秒数，以及按采样率换算出的帧数。
  *
- * 默认按有线投屏取低值：攒约 80ms 起播，AudioTrack 自己的缓冲约 40ms（不小于系统最小值），队列长期高于 100ms 就削峰。
+ * 默认取低值（通话、提示音、铃声等不垫底的路直接用）：攒约 80ms 起播，AudioTrack 自己的缓冲约 40ms
+ * （不小于系统最小值），队列长期高于 100ms 就削峰。
  * （起播 60ms、削峰 80ms 在真机上会偶尔放空，所以各加了 20ms。）
  * 「声音延后」[extraDelayMillis] 加在起播门槛、削峰目标和硬上限上：在最低配置之上多攒这么多，声音整体往后挪。
  * 无线垫底 [cushionMillis] 同样加在这三处，见 [withCushion]。
@@ -43,7 +44,7 @@ class AudioTuning(
     val mediaStream: Int = AudioStreamChoice.AUTO,
     /** 导航播报那一路放到哪个声道（[AudioStreamChoice]）。 */
     val navigationStream: Int = AudioStreamChoice.AUTO,
-    /** 留住晚到的数据（见类说明）。默认关：有线、通话、提示音照旧按自己的缓冲做法。 */
+    /** 留住晚到的数据（见类说明）。默认关：通话、提示音、铃声照旧按自己的缓冲做法。 */
     val keepLateData: Boolean = false,
     /** 留住晚到的数据时硬上限在目标之上再留这么多；视频时的音乐用小余量，避免音画不同步。 */
     val lateHeadroomMillis: Int = LATE_HEADROOM_MILLIS,

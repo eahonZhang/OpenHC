@@ -113,7 +113,7 @@ class AudioJitterQueue(
         var droppedNow = 0L
         if (buffered > maxFrames) {
             // 超过硬上限才丢：从最旧的丢起，丢到 [overflowToFrames]（默认 [maxFrames]）为止，至少留下刚放进来的这一块。
-            // 以前丢到 [targetFrames]：视频突发一下堆进几秒，就从最旧丢掉一大半，
+            // 以前丢到 [targetFrames]：网络停顿后一口气补来几秒，就从最旧丢掉一大半，
             // 听感是「声音没了、然后跳过一大段」。可这些数据 TCP 一个字节都没丢，
             // 只是晚到几十毫秒到一两秒，本来全能播出来。
             // 现在只砍掉超过上限的部分，多出来的照样播，代价只是延迟高一点。
