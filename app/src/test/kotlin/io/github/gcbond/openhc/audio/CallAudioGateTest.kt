@@ -6,6 +6,7 @@ import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamInfo
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioTransport
 import io.github.gcbond.openhc.core.dmsdp.audio.PhoneCallPhase
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -43,5 +44,19 @@ class CallAudioGateTest {
         assertTrue(gate.accepts(AudioRoute.NAVIGATION, audio))
         gate.phaseChanged(PhoneCallPhase.RINGING)
         assertTrue(gate.accepts(AudioRoute.RINGTONE, audio))
+    }
+
+    @Test
+    fun modemCloseDoesNotReleaseAnotherPlayerWithTheSameSessionNumber() {
+        val audio = stream(false)
+        val oldCall = stream(true)
+        val nextCall = stream(true)
+        val music = StreamKey(audio, 1L, AudioRoute.MEDIA)
+        val call = StreamKey(oldCall, 1L, AudioRoute.CALL)
+        val next = StreamKey(nextCall, 1L, AudioRoute.CALL)
+        val players = setOf(music, call, next)
+        assertEquals(3, players.size)
+        assertEquals(listOf(music, next), players.filterNot { it.belongsTo(oldCall) })
+        assertEquals(call, StreamKey(oldCall, 1L, AudioRoute.CALL))
     }
 }

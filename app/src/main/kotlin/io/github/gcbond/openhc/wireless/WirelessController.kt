@@ -1227,9 +1227,9 @@ class WirelessController(context: Context) {
             // 车机麦克风采到的声音经协议线程送给手机。
             // 结果是手机开了麦克风会话、车机也采了音，却一个字节都没送出去：手机等不到车机麦克风的声音，
             // 就退回用手机自己的麦克风，车机扬声器放出来的声音又被手机麦克风收进去送回来，成了回音。
-            mic.attach { bytes, done ->
+            mic.attach { bytes, takeIfCurrent ->
                 runner.submit { now ->
-                    done()
+                    if (!takeIfCurrent()) return@submit emptyList()
                     bridge.sendMicAudio(bytes, 0, bytes.size, now)
                 }
             }

@@ -35,9 +35,11 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
     private val app: Context = context.applicationContext ?: context
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "OpenHC-Mic-$attemptId") }
 
-    /** 投递函数：把一块声音交到协议线程上送出，送完调第二个参数。 */
+    private val streams = MicStreamGate()
+
+    /** 协议线程取走一块声音时，先用第二个参数核对它仍属于当前采集会话。 */
     @Volatile
-    private var submit: ((ByteArray, () -> Unit) -> Unit)? = null
+    private var submit: ((ByteArray, () -> Boolean) -> Unit)? = null
 
     @Volatile
     private var closed = false
@@ -52,16 +54,25 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
     private val dropped = AtomicLong()
 
     /** 会话建好之后交进投递函数（会话要先拿到本对象当回调，所以分两步）。 */
-    fun attach(submit: (ByteArray, () -> Unit) -> Unit) {
+    fun attach(submit: (ByteArray, () -> Boolean) -> Unit) {
         this.submit = submit
     }
 
     override fun onMicEvent(event: MicEvent) {
         Log.i(TAG, "[$attemptId] $event")
         when (event) {
-            is MicEvent.Started -> post { start(event.parameters) }
-            is MicEvent.ParametersChanged -> post { if (capture != null) start(event.parameters) }
-            is MicEvent.Stopped -> post { stop("麦克风会话结束（${event.reason.label}）") }
+            is MicEvent.Started -> {
+                val active = streams.begin()
+                post { start(event.parameters, active) }
+            }
+            is MicEvent.ParametersChanged -> {
+                val active = streams.begin()
+                post { if (capture != null) start(event.parameters, active) }
+            }
+            is MicEvent.Stopped -> {
+                streams.stop()
+                post { stop("麦克风会话结束（${event.reason.label}）") }
+            }
             else -> Unit
         }
     }
@@ -70,6 +81,7 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
     override fun close() {
         if (closed) return
         closed = true
+        streams.stop()
         post { stop("连接结束") }
         worker.shutdown()
         if (!worker.awaitTermination(CLOSE_WAIT_MILLIS, TimeUnit.MILLISECONDS)) Log.w(TAG, "[$attemptId] 麦克风线程没有按时退出")
@@ -89,7 +101,7 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
         }
     }
 
-    private fun start(parameters: MicParameters) {
+    private fun start(parameters: MicParameters, active: () -> Boolean) {
         stop(null)
         if (closed) return
         if (!MicPermission.granted(app)) {
@@ -103,10 +115,10 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
             return
         }
         val sink: MicCapture.Sink = when (parameters.codec) {
-            MicCodec.PCM -> MicCapture.Sink { data, length -> send(data.copyOf(length)) }
+            MicCodec.PCM -> MicCapture.Sink { data, length -> send(data.copyOf(length), active) }
             MicCodec.AAC -> {
                 val created = try {
-                    MicAacEncoder(parameters.sampleRate, parameters.channels) { frame -> send(frame) }
+                    MicAacEncoder(parameters.sampleRate, parameters.channels) { frame -> send(frame, active) }
                 } catch (e: Exception) {
                     Log.w(TAG, "[$attemptId] 建不了 AAC 编码器（${e.javaClass.simpleName}：${e.message}），车机麦克风不开")
                     return
@@ -144,14 +156,18 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
     }
 
     /** 采集线程上：投递到协议线程。在途太多就丢这一块。 */
-    private fun send(bytes: ByteArray) {
+    private fun send(bytes: ByteArray, active: () -> Boolean) {
+        if (!active()) return
         val target = submit ?: return
         if (inFlight.get() >= MAX_IN_FLIGHT) {
             if (dropped.incrementAndGet() % DROP_LOG_EVERY == 1L) Log.w(TAG, "[$attemptId] 协议线程处理不过来，丢掉麦克风声音（累计 ${dropped.get()} 块）")
             return
         }
         inFlight.incrementAndGet()
-        target(bytes) { inFlight.decrementAndGet() }
+        target(bytes) {
+            inFlight.decrementAndGet()
+            active()
+        }
         val count = sent.incrementAndGet()
         if (count % STATS_EVERY == 0L) Log.i(TAG, "[$attemptId] 已交出 $count 块麦克风声音（丢 ${dropped.get()}）")
     }
@@ -166,5 +182,20 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
         /** 每这么多块记一行统计（PCM 约 10 秒）。 */
         const val STATS_EVERY = 500L
         const val CLOSE_WAIT_MILLIS = 2_000L
+    }
+}
+
+/** 协议线程切换通话和语音输入后，异步停机前的回调和已经排队的录音都不能发往新会话。 */
+internal class MicStreamGate {
+    @Volatile private var current: Any? = null
+
+    fun begin(): () -> Boolean {
+        val token = Any()
+        current = token
+        return { current === token }
+    }
+
+    fun stop() {
+        current = null
     }
 }

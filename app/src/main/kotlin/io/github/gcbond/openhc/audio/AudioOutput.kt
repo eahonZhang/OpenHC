@@ -89,9 +89,9 @@ internal class AudioOutput(
     /** 抓包到第一次有音频回调时才建（没声明扬声器、手机没要声音的连接不用开线程和文件）。 */
     private var capture: AudioCapture? = null
 
-    /** 一路一个播放器：键是（数据会话、SSRC、通道）。 */
+    /** 一路一个播放器：键是（数据会话对象身份、路号、声道），见 [StreamKey]。 */
     private val streams = LinkedHashMap<StreamKey, Stream>()
-    private val unsupportedSessions = HashSet<String>()
+    private val unsupportedSessions = HashSet<AudioStreamInfo>()
 
     /** 焦点决定的各用途音量（新建的播放器也照这个设）。 */
     private val volumes = EnumMap<AudioUsage, Float>(AudioUsage::class.java)
@@ -149,17 +149,6 @@ internal class AudioOutput(
      */
     @Volatile
     private var videoActive = false
-
-    /**
-     * 一个播放器对应的一路声音。[lane] 是这一路的编号（[AudioPacket.lane]，见 [AudioBus.lane]）：手机往一路声音里混进
-     * 提示音之类时，SSRC 高 16 位的用途会变（例如 1 → 4097、1 → 0），SSRC 的附加标志位也会来回换，这些都还是同一路，
-     * 要接着用原来的播放器，不然会同时有两个播放器交替放空。载荷带包尾路号时只按包尾分路。
-     *
-     * [route] 不参与查找，只用来给日志取名字和记这一路当前的声道：微信语音这类 VoIP 的用途位会在一句话中间
-     * 在 2（通话）和 0（不带）之间来回抖，拿 route 当 key 会建出两个播放器、把同一份声音切成两半，
-     * 听感是一句话重复好几遍（实测踩到）。真的换了声道（例如第 0 路从导航换成语音助手）由 [streamFor] 重建。
-     */
-    private data class StreamKey(val dataSessionId: String, val lane: Long, val route: AudioRoute = AudioRoute.MEDIA)
 
     /** 一路声音。[sounding] 跟着播放器的「开始出声 / 放空」走，焦点按它算这个用途还在不在响。 */
     private inner class Stream(val key: StreamKey, val usage: AudioUsage) : AudioPlayer.Listener {
@@ -238,7 +227,7 @@ internal class AudioOutput(
                 Log.i(TAG, "[$attemptId] $event；记下这台手机，下次连接直接用 UDP")
             }
             is AudioEvent.Ended -> {
-                stopSession(event.stream.dataSessionId, "数据会话结束（${event.reason.label}）")
+                stopSession(event.stream, "数据会话结束（${event.reason.label}）")
                 // 手机拆掉数据会话就是不放了：焦点一并放掉（通话中的通话焦点除外），它重新出声时会再要；被新的替换时不放。
                 // 例外：声音正在走控制连接时（老鸿蒙），手机每隔几秒就拆一次没连上的数据会话，声音却一直在放，这时不放焦点，
                 // 焦点跟着控制连接那一路的出声、停声走。只看最近 [CONTROL_AUDIO_ACTIVE_MS] 内有没有收到：纯血鸿蒙只在数据连接
@@ -250,7 +239,7 @@ internal class AudioOutput(
             }
             is AudioEvent.PeerClosed -> {
                 synchronized(lock) { callAudio.closed(event.stream) }
-                stopSession(event.stream.dataSessionId, "数据连接断开")
+                stopSession(event.stream, "数据连接断开")
             }
             else -> Unit
         }
@@ -456,7 +445,7 @@ internal class AudioOutput(
     private fun streamFor(packet: AudioPacket, stale: MutableList<Stream>): Stream? {
         val info = packet.stream
         // 一路声音一个播放器，路号就够（同一路里 SSRC 会变）。route 不参与查找，原因见 StreamKey。
-        val laneKey = StreamKey(info.dataSessionId, packet.lane)
+        val laneKey = StreamKey(info, packet.lane)
         streams[laneKey]?.let { existing ->
             val sameEncoding = existing.player.format.encoding == encodingOf(packet.codec)
             // 微信语音这类 VoIP 会在一句话中间来回切「2 通话」和「0 不带」，规则见 LaneRouteStickiness。
@@ -470,7 +459,7 @@ internal class AudioOutput(
             streams.remove(laneKey)
             stale += existing
         }
-        if (info.dataSessionId in unsupportedSessions) return null
+        if (info in unsupportedSessions) return null
         val encoding = encodingOf(packet.codec)
         if (encoding == AudioPlayer.Encoding.PCM_16 && info.bitsPerSample != 16) {
             return unsupported(info, "只支持 16 位 PCM，手机给的是 ${info.bitsPerSample} 位")
@@ -534,16 +523,15 @@ internal class AudioOutput(
     }
 
     private fun unsupported(stream: AudioStreamInfo, why: String): Stream? {
-        unsupportedSessions += stream.dataSessionId
+        unsupportedSessions += stream
         Log.w(TAG, "[$attemptId] 放不了这次的声音：$why")
         return null
     }
 
-    private fun stopSession(dataSessionId: String, why: String) {
+    private fun stopSession(session: AudioStreamInfo, why: String) {
         val stopped = synchronized(lock) {
-            // 号码可能被手机复用：会话结束时一并撤销「格式放不了」的标记。
-            unsupportedSessions.remove(dataSessionId)
-            val gone = streams.values.filter { it.key.dataSessionId == dataSessionId }
+            unsupportedSessions.remove(session)
+            val gone = streams.values.filter { it.key.belongsTo(session) }
             for (stream in gone) streams.remove(stream.key)
             gone
         }
@@ -586,4 +574,27 @@ internal class AudioOutput(
             AudioRoute.RINGTONE -> AudioUsage.RINGTONE
         }
     }
+}
+
+/**
+ * 一个播放器对应的一路声音。[lane] 是这一路的编号（[AudioPacket.lane]，见 [AudioBus.lane]）：手机往一路声音里混进
+ * 提示音之类时，SSRC 高 16 位的用途会变（例如 1 → 4097、1 → 0），SSRC 的附加标志位也会来回换，这些都还是同一路，
+ * 要接着用原来的播放器，不然会同时有两个播放器交替放空。载荷带包尾路号时只按包尾分路。
+ *
+ * 持有本次数据会话的 [AudioStreamInfo] 对象身份，而不只是数字会话号。手机可能在媒体和通话服务里复用同一个数字
+ * `DataSessionID`；请求、数据包和关闭事件共用同一份 [AudioStreamInfo]，按对象身份区分会话，关闭一路时才不会把
+ * 同号的另一路关掉（[belongsTo]）。
+ *
+ * [route] 不参与查找，只用来给日志取名字和记这一路当前的声道：微信语音这类 VoIP 的用途位会在一句话中间
+ * 在 2（通话）和 0（不带）之间来回抖，拿 route 当 key 会建出两个播放器、把同一份声音切成两半，
+ * 听感是一句话重复好几遍（实测踩到）。真的换了声道（例如第 0 路从导航换成语音助手）由 `streamFor` 重建。
+ */
+internal data class StreamKey(
+    private val session: AudioStreamInfo,
+    val lane: Long,
+    val route: AudioRoute = AudioRoute.MEDIA,
+) {
+    val dataSessionId: String get() = session.dataSessionId
+
+    fun belongsTo(owner: AudioStreamInfo): Boolean = session === owner
 }

@@ -14,8 +14,8 @@ internal object DiagnosticsReport {
     fun header(facts: List<Pair<String, String>>): String = buildString {
         append("OpenHC 诊断日志\n")
         append("只有 OpenHC 自己的运行记录：不含连接密钥和 WiFi 密码，手机、车机的蓝牙和网卡地址只留首尾几位。\n")
-        append("报告问题时把整个文件附上即可。\n\n")
-        for ((name, value) in facts) append(name).append("：").append(value.ifBlank { "（空）" }).append('\n')
+        append("日志仅供本地排查，请勿公开设备和个人信息。\n\n")
+        for ((name, value) in facts) append(name).append("：").append(redact(value).ifBlank { "（空）" }).append('\n')
     }
 
     fun section(title: String): String = "\n===== $title =====\n"
@@ -24,10 +24,28 @@ internal object DiagnosticsReport {
      * 导出前逐行处理：完整的蓝牙 / 网卡地址只留首尾几位（和 OpenHC 自己打日志时的写法一样）。OpenHC 自己本来就不打完整地址，
      * 这里兜住系统在本进程里打的日志（各家车机系统打什么不一定）。占位地址（全 0、02:00:00:00:00:00、全 f）不认人，原样留着。
      */
-    fun redact(line: String): String = MAC.replace(line) { m ->
-        val mac = m.value
-        if (mac.lowercase() in KEEP) mac else mac.substring(0, 2) + ":**:**:**:" + mac.substring(12)
+    fun redact(line: String): String {
+        // 升级后还可能导出旧版留下的原始消息。按记录种类丢弃整行，短字段也不能原样透出。
+        if (legacyPayload(line)) return "（已省略旧版协议详情）"
+        return MAC.replace(line) { m ->
+            val mac = m.value
+            if (mac.lowercase() in KEEP) mac else mac.substring(0, 2) + ":**:**:**:" + mac.substring(12)
+        }
     }
+
+    private fun legacyPayload(line: String): Boolean =
+        "认证应答的车机信息：" in line ||
+            "窗口收到按键 " in line ||
+            ("手机音频焦点（" in line && "字节：" in line) ||
+            ("WifiCapability(" in line && ("原文 " in line || "其他 tag=" in line)) ||
+            ("字节=" in line && ("原始前 " in line || "载荷前 " in line || "分帧识别不出来" in line)) ||
+            ("UnhandledDeviceData(" in line && "字节：" in line) ||
+            ("UnrecognizedControlPayload(" in line && "开头 " in line) ||
+            ("UnhandledControlMessage(" in line && "DMSDP/" in line) ||
+            ("手机要开声音" in line && "ParaAudio=" in line) ||
+            ("控制连接声音第" in line && "开头 " in line) ||
+            "PCM 头（第 " in line ||
+            ("头部 " in line && ("SETUP" in line || "麦克风" in line))
 
     /**
      * 这一行（`logcat -v threadtime` 格式）是不是 [pid] 这个进程打的。不是日志行的（例如「--------- beginning of main」）算是。

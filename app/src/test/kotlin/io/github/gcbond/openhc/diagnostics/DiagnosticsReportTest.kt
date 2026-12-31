@@ -16,6 +16,8 @@ class DiagnosticsReportTest {
     fun headerListsEveryFactAndSaysWhatIsLeftOut() {
         val header = DiagnosticsReport.header(listOf("OpenHC" to "0.2.0（200，release）", "固件" to ""))
         assertTrue(header.startsWith("OpenHC 诊断日志\n"))
+        val firmware = DiagnosticsReport.header(listOf("固件" to "build-10:20:30:40:50:60"))
+        assertTrue("build-10:**:**:**:50:60" in firmware)
         assertTrue("不含连接密钥和 WiFi 密码" in header)
         assertTrue("OpenHC：0.2.0（200，release）\n" in header)
         assertTrue("固件：（空）\n" in header, "空值写明是空的，免得以为漏了")
@@ -29,6 +31,26 @@ class DiagnosticsReportTest {
         )
         assertEquals("device 3c:**:**:**:9a:0b: bonded", DiagnosticsReport.redact("device 3c:4d:5e:6f:9a:0b: bonded"))
         assertEquals("a=10:**:**:**:50:60 b=aa:**:**:**:ee:ff", DiagnosticsReport.redact("a=10:20:30:40:50:60 b=aa:bb:cc:dd:ee:ff"))
+    }
+
+    @Test
+    fun oldLogsCannotReintroduceRawProtocolValuesWhenExported() {
+        val legacy = listOf(
+            "认证应答的车机信息：private",
+            "窗口收到按键 42（KEYCODE_private）按下",
+            "分帧识别成功：原始前 7 字节=private，载荷前 7 字节=private",
+            "分帧识别不出来：格式错误；前 7 字节=private",
+            "WifiCapability(其他 tag={8=private})",
+            "WifiCapability(第 1 字节起解不了，原文 private)",
+            "手机音频焦点（module 4 / type 11）：未解释（7 字节：private）",
+            "UnhandledDeviceData(module=1, type=17, 7 字节：private)",
+            "控制连接声音第 1 组：组头 2 字节、PCM 8 字节，开头 private",
+            "PCM 头（第 1 包）：private",
+            "手机应答 SETUP：头部 Test: private",
+        )
+        for (line in legacy) assertFalse("private" in DiagnosticsReport.redact("OpenHC: $line"))
+        val summary = "UnhandledDeviceData(module=1, type=17, 7 字节)"
+        assertEquals(summary, DiagnosticsReport.redact(summary))
     }
 
     @Test
