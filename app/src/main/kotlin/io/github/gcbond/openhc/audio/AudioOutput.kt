@@ -501,20 +501,22 @@ internal class AudioOutput(
     }
 
     /**
-     * 这一路隔了 [GAP_LOG_MILLIS] 以上才来下一包时记一行：本机隔了多久、时间戳走了多少（按这一路的采样率折成毫秒）、
-     * 序号跳了多少。网络卡住后补来的数据时间戳走的和停顿差不多、序号连着；手机暂停或换歌后重新开播则不然。
-     * 用来在车上核对「留住晚到的数据」的判断规则。
+     * 这一路隔了 [GAP_LOG_MILLIS] 以上才来下一包时记一行：本机隔了多久、RTP 时间戳走了多少、序号跳了多少。
+     * 网络卡住后补来的数据序号连着；手机暂停或换歌后重新开播则不然，用来在车上核对「留住晚到的数据」的判断规则。
+     * 实测手机 RTP 时间戳并不按本路 sampleRate 匀速走（长停顿下约 90 单位/ms，短抖动下远低于本机间隔），
+     * 所以只记原始增量与平均每毫秒速率，不折算成毫秒，免得误导。
      */
     private fun noteGap(stream: Stream, packet: AudioPacket, arrivedAt: Long) {
         val previous = stream.lastArrivalMillis
         if (previous != 0L && arrivedAt - previous >= GAP_LOG_MILLIS) {
-            val rate = packet.stream.sampleRate.coerceAtLeast(1)
+            val elapsed = arrivedAt - previous
             val stampDelta = (packet.timestamp - stream.lastTimestamp) and 0xFFFF_FFFFL
             val sequenceDelta = (packet.sequence - stream.lastSequence) and 0xFFFF
+            val stampRate = "%.2f".format(java.util.Locale.ROOT, stampDelta.toDouble() / elapsed)
             Log.i(
                 TAG,
-                "[$attemptId] ${stream.label()}隔了 ${arrivedAt - previous}ms 才来下一包：时间戳走了 $stampDelta" +
-                    "（按 ${rate}Hz 约 ${stampDelta * 1000 / rate}ms），序号跳 $sequenceDelta；" +
+                "[$attemptId] ${stream.label()}隔了 ${elapsed}ms 才来下一包：时间戳走了 $stampDelta" +
+                    "（平均 $stampRate 单位/ms），序号跳 $sequenceDelta；" +
                     "这时队列 ${stream.player.queuedMillis}ms、放空累计 ${stream.player.starvations} 次",
             )
         }
