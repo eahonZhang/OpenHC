@@ -4,4 +4,5 @@ package io.github.gcbond.openhc.wireless
 internal object DebugOverrides {
     const val forceRfcommSdp: Boolean = false
     const val legacyAudioBuffer: Boolean = false
+    const val videoKeepLateData: Boolean = true
 }

@@ -16,6 +16,12 @@ internal object DebugOverrides {
      */
     val legacyAudioBuffer: Boolean get() = property("debug.openhc.audio_legacy") == "1"
 
+    /**
+     * `adb shell setprop debug.openhc.audio_video_keeplate 0`：只让视频投屏时的音乐切回旧的 videoTuning
+     * （导航仍用新做法），单独对比视频音画同步。设为 1 或清空恢复新做法。下次连接生效。
+     */
+    val videoKeepLateData: Boolean get() = property("debug.openhc.audio_video_keeplate") != "0"
+
     private fun property(key: String): String = try {
         Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as? String ?: ""
     } catch (e: ReflectiveOperationException) {

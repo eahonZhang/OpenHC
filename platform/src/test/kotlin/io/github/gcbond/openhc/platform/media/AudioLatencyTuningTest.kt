@@ -68,6 +68,7 @@ class AudioLatencyTuningTest {
         assertEquals(AudioTuning.IDLE_RESTART_MILLIS, tuning.startTrimAfterIdleMillis)
         assertEquals(tuning.startWindowMillis, tuning.effectiveStartWindowMillis)
         assertTrue("目标之上再加 ${AudioTuning.LATE_HEADROOM_MILLIS}ms" in tuning.toString(), tuning.toString())
+        assertTrue("上限 ${500 + AudioTuning.LATE_HEADROOM_MILLIS}ms" in tuning.toString(), tuning.toString())
         // 不开时和原来的做法一模一样。
         val old = user.withCushion(300, keepLate = false)
         assertEquals(AudioTuning.framesFor(48_000, 300 + 100 + 300), old.maxFrames(48_000))
@@ -79,11 +80,37 @@ class AudioLatencyTuningTest {
     }
 
     @Test
+    fun videoMediaKeepsLateDataWithSmallHeadroom() {
+        // 视频投屏时的音乐：原有的起播 250、削峰目标 350、上限 800、音轨 150 全不变；
+        // 只以 500ms 小余量开启留住晚到的数据，避免把音画差拉到一秒以上。
+        val baseline = AudioTuning(
+            startMillis = 250, targetMillis = 350, maxMillis = 800, trackMillis = 150,
+            startWindowMillis = 0, trimHoldMillis = 600_000, extraDelayMillis = 100, lowLatency = false,
+        )
+        val video = baseline.withKeepLateData(500)
+        assertEquals(baseline.startFrames(48_000), video.startFrames(48_000))
+        assertEquals(baseline.targetFrames(48_000), video.targetFrames(48_000))
+        assertEquals(AudioTuning.framesFor(48_000, 350 + 100 + 500), video.maxFrames(48_000))
+        assertEquals(AudioTuning.framesFor(48_000, 350 + 100 + 250), video.overflowToFrames(48_000))
+        assertEquals(450, video.targetTotalMillis, "收回目标仍是 350 + 声音延后 100")
+        assertEquals(AudioTuning.KEEP_LATE_LOW_WATER_MILLIS, video.lowWaterMillis)
+        assertFalse(video.steadyTrim)
+        assertEquals(AudioTuning.IDLE_RESTART_MILLIS, video.startTrimAfterIdleMillis)
+        assertFalse(video.lowLatency)
+        assertTrue("目标之上再加 500ms" in video.toString(), video.toString())
+        assertTrue("上限 950ms" in video.toString(), video.toString())
+        // 原对象未被改动，可用于关掉新做法做对照。
+        assertFalse(baseline.keepLateData)
+        assertEquals(AudioTuning.framesFor(48_000, 800 + 100), baseline.maxFrames(48_000))
+    }
+
+    @Test
     fun tuningRejectsBadValues() {
         assertFailsWith<IllegalArgumentException> { AudioTuning(startMillis = 0) }
         assertFailsWith<IllegalArgumentException> { AudioTuning(startMillis = 120, targetMillis = 100) }
         assertFailsWith<IllegalArgumentException> { AudioTuning(extraDelayMillis = -50) }
         assertFailsWith<IllegalArgumentException> { AudioTuning(extraDelayMillis = 2_000) }
+        assertFailsWith<IllegalArgumentException> { AudioTuning(lateHeadroomMillis = 0) }
     }
 
     // ---------------- 稳态削峰 ----------------

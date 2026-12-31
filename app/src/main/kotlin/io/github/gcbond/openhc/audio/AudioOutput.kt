@@ -68,6 +68,8 @@ internal class AudioOutput(
      * 就是音画不同步。这里取中间值，并且**不申请低延迟输出**，让系统用普通缓冲，抗抖动更稳。
      *
      * 数值沿用 android4 分支实测调出来的一套（那边在安卓 5.1 车机上验证过）。
+     * 无线时另外以较小的余量开启「留住晚到的数据」（[VIDEO_LATE_HEADROOM_MILLIS]），
+     * 吸收 WiFi 扫描的短停顿，同时把上限控制在原 800ms 附近，避免明显拉高音画差。
      */
     private val videoTuning: AudioTuning = prefs.playbackTuning().let {
         AudioTuning(
@@ -482,9 +484,12 @@ internal class AudioOutput(
         val videoThin = videoActive && usage == AudioUsage.MEDIA
         val cushioned = wireless && !videoThin && (usage == AudioUsage.MEDIA || usage == AudioUsage.NAVIGATION)
         // 垫了底的这两路留住晚到的数据（调试构建可以用 debug.openhc.audio_legacy 切回旧做法对照）。
-        // 视频时的音乐仍走 videoTuning（薄缓冲、保音画同步），不启用，保持原有行为。
+        // 视频时的音乐也留住晚到的数据，但用小余量保音画同步
+        // （调试构建可用 debug.openhc.audio_video_keeplate=0 单独关掉做 A/B）。
         val keepLate = cushioned && !DebugOverrides.legacyAudioBuffer
+        val keepLateVideoMedia = videoThin && wireless && DebugOverrides.videoKeepLateData
         val chosen = when {
+            keepLateVideoMedia -> videoTuning.withKeepLateData(VIDEO_LATE_HEADROOM_MILLIS)
             videoThin -> videoTuning
             cushioned -> tuning.withCushion(WIRELESS_CUSHION_MILLIS, keepLate = keepLate)
             else -> tuning
@@ -552,6 +557,12 @@ internal class AudioOutput(
 
         /** 无线时音乐和导航多攒的毫秒数：车机扫描 WiFi 时投屏信道一次停 0.1～0.3 秒，留点余量。 */
         const val WIRELESS_CUSHION_MILLIS = 300
+
+        /**
+         * 视频投屏时音乐留住晚到的数据：目标之上再留这么多（默认削峰目标 350ms，即上限 850ms、撞上限丢到 600ms）。
+         * 比导航的 2000ms 小得多，够吸收一次 WiFi 扫描停顿，又不至于把音画差拉到一秒以上。
+         */
+        const val VIDEO_LATE_HEADROOM_MILLIS = 500
 
         /** 同一路隔了这么久才来下一包就记一行（见 [noteGap]）：正常每包 5～21ms，网络停顿一次 100ms 以上。 */
         const val GAP_LOG_MILLIS = 150L

@@ -9,11 +9,12 @@ package io.github.gcbond.openhc.platform.media
  * 无线垫底 [cushionMillis] 同样加在这三处，见 [withCushion]。
  * 另外带着媒体、导航两路各放到哪个声道（[AudioStreamChoice]，默认自动），建音轨时用（[streamFor]）。
  *
- * **留住晚到的数据**（[keepLateData]，无线时垫了底的音乐和导航两路用）：网络停顿后补来的数据是连续的，一块不丢，
- * 留在队列里当余量，下一次同样长的停顿就被吸收；起播压回只用在隔了 [IDLE_RESTART_MILLIS] 以上的起播
- * （换歌、暂停后继续时手机预先补发的那批），不做稳态削峰，硬上限放宽到目标之上 [LATE_HEADROOM_MILLIS]，
- * 队列快空时提前到 [KEEP_LATE_LOW_WATER_MILLIS] 就暂停，免得音轨先放干。
- * 多出来的延迟由播放器慢慢变速收回（见 [AudioPlayer]）。
+ * **留住晚到的数据**（[keepLateData]，无线时垫了底的音乐和导航两路，以及视频时的音乐用小余量开启）：网络停顿后补来的
+ * 数据是连续的，一块不丢，留在队列里当余量，下一次同样长的停顿就被吸收；起播压回只用在隔了 [IDLE_RESTART_MILLIS]
+ * 以上的起播（换歌、暂停后继续时手机预先补发的那批），不做稳态削峰，硬上限放宽到目标之上 [lateHeadroomMillis]
+ * （默认 [LATE_HEADROOM_MILLIS]，视频场景可用 [withKeepLateData] 收窄），队列快空时提前到
+ * [KEEP_LATE_LOW_WATER_MILLIS] 就暂停，免得音轨先放干。
+ * 多出来的延迟由播放器慢慢变速收回，收的目标为 [targetTotalMillis]（见 [AudioPlayer]）。
  */
 class AudioTuning(
     /** 攒够这么多才开始放（欠载后重新起播也用它）。 */
@@ -42,8 +43,10 @@ class AudioTuning(
     val mediaStream: Int = AudioStreamChoice.AUTO,
     /** 导航播报那一路放到哪个声道（[AudioStreamChoice]）。 */
     val navigationStream: Int = AudioStreamChoice.AUTO,
-    /** 留住晚到的数据（见类说明）。默认关：有线、通话、提示音、视频时的音乐照旧按自己的缓冲做法。 */
+    /** 留住晚到的数据（见类说明）。默认关：有线、通话、提示音照旧按自己的缓冲做法。 */
     val keepLateData: Boolean = false,
+    /** 留住晚到的数据时硬上限在目标之上再留这么多；视频时的音乐用小余量，避免音画不同步。 */
+    val lateHeadroomMillis: Int = LATE_HEADROOM_MILLIS,
 ) {
     init {
         require(startMillis > 0 && startMillis <= targetMillis && targetMillis <= maxMillis) { "要求 0 < 起播 ≤ 削峰目标 ≤ 上限" }
@@ -52,6 +55,7 @@ class AudioTuning(
         require(trackMillis > 0) { "音轨缓冲必须为正" }
         require(extraDelayMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "声音延后超出范围: $extraDelayMillis" }
         require(cushionMillis in 0..MAX_EXTRA_DELAY_MILLIS) { "无线垫底超出范围: $cushionMillis" }
+        require(lateHeadroomMillis > 0) { "留住晚到的数据的余量必须为正" }
         require(AudioStreamChoice.normalize(mediaStream) == mediaStream) { "音乐声道超出范围: $mediaStream" }
         require(AudioStreamChoice.normalize(navigationStream) == navigationStream) { "导航声道超出范围: $navigationStream" }
     }
@@ -68,11 +72,11 @@ class AudioTuning(
     fun targetFrames(sampleRate: Int): Int = framesFor(sampleRate, targetMillis + added)
 
     fun maxFrames(sampleRate: Int): Int =
-        framesFor(sampleRate, if (keepLateData) targetMillis + added + LATE_HEADROOM_MILLIS else maxMillis + added)
+        framesFor(sampleRate, if (keepLateData) targetMillis + added + lateHeadroomMillis else maxMillis + added)
 
-    /** 超过硬上限时丢到哪里：留住晚到的数据时只丢到目标之上 [LATE_HEADROOM_MILLIS] 的一半（一次跳约 1 秒），否则丢到上限。 */
+    /** 超过硬上限时丢到哪里：留住晚到的数据时只丢到目标之上 [lateHeadroomMillis] 的一半，否则丢到上限。 */
     fun overflowToFrames(sampleRate: Int): Int =
-        framesFor(sampleRate, if (keepLateData) targetMillis + added + LATE_HEADROOM_MILLIS / 2 else maxMillis + added)
+        framesFor(sampleRate, if (keepLateData) targetMillis + added + lateHeadroomMillis / 2 else maxMillis + added)
 
     /** 起播窗口照旧；留住晚到的数据时只用在隔了 [IDLE_RESTART_MILLIS] 以上的起播（见 [AudioJitterQueue.startTrimAfterIdleMillis]）。 */
     val effectiveStartWindowMillis: Int get() = startWindowMillis
@@ -86,7 +90,7 @@ class AudioTuning(
     /** 队列空着、音轨里剩下不到这么多就暂停。 */
     val lowWaterMillis: Int get() = if (keepLateData) KEEP_LATE_LOW_WATER_MILLIS else LOW_WATER_MILLIS
 
-    /** 目标延迟（毫秒，含声音延后和无线垫底）：变速往这里收。 */
+    /** 目标延迟（毫秒，含声音延后和无线垫底）：起播压回、稳态削峰和留住晚到数据时的变速都往这里收。 */
     val targetTotalMillis: Int get() = targetMillis + added
 
     private val added: Int get() = extraDelayMillis + cushionMillis
@@ -98,6 +102,14 @@ class AudioTuning(
     fun withCushion(millis: Int, keepLate: Boolean = keepLateData): AudioTuning = AudioTuning(
         startMillis, targetMillis, maxMillis, trimHoldMillis, trimSpacingMillis, trimStepMillis, startWindowMillis,
         trackMillis, extraDelayMillis, millis, lowLatency, mediaStream, navigationStream, keepLate,
+        lateHeadroomMillis,
+    )
+
+    /** 同样的缓冲参数，改为「留住晚到的数据」，可单独收窄余量 [headroomMillis]（视频时的音乐用）。 */
+    fun withKeepLateData(headroomMillis: Int = LATE_HEADROOM_MILLIS): AudioTuning = AudioTuning(
+        startMillis, targetMillis, maxMillis, trimHoldMillis, trimSpacingMillis, trimStepMillis, startWindowMillis,
+        trackMillis, extraDelayMillis, cushionMillis, lowLatency, mediaStream, navigationStream,
+        keepLateData = true, lateHeadroomMillis = headroomMillis,
     )
 
     fun trimStepFrames(sampleRate: Int): Int = framesFor(sampleRate, trimStepMillis)
@@ -107,11 +119,12 @@ class AudioTuning(
         maxOf(minimumBytes, framesFor(sampleRate, trackMillis) * frameBytes)
 
     override fun toString() = "起播 ${startMillis + added}ms、削峰目标 ${targetMillis + added}ms、" +
-        "上限 ${maxMillis + added}ms、音轨约 ${trackMillis}ms、声音延后 +${extraDelayMillis}ms、" +
+        "上限 ${if (keepLateData) targetMillis + added + lateHeadroomMillis else maxMillis + added}ms、" +
+        "音轨约 ${trackMillis}ms、声音延后 +${extraDelayMillis}ms、" +
         (if (cushionMillis > 0) "无线垫底 +${cushionMillis}ms、" else "") +
         "低延迟输出${if (lowLatency) "开" else "关"}、音乐声道 ${AudioStreamChoice.label(mediaStream)}、" +
         "导航声道 ${AudioStreamChoice.label(navigationStream)}" +
-        (if (keepLateData) "、留住晚到的数据（目标之上再加 ${LATE_HEADROOM_MILLIS}ms，不削峰）" else "")
+        (if (keepLateData) "、留住晚到的数据（目标之上再加 ${lateHeadroomMillis}ms，不削峰）" else "")
 
     companion object {
         const val MAX_EXTRA_DELAY_MILLIS = 1_000

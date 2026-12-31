@@ -199,6 +199,22 @@ class AudioBufferSimTest {
     }
 
     @Test
+    fun videoStyleSmallHeadroomAbsorbsScanStallsWithoutHighDelay() {
+        // 视频投屏时的音乐：目标之上只留 500ms 余量，吸收两次 250ms 的 WiFi 扫描停顿，
+        // 不丢数据、不放空，延迟峰值也远低于导航那套（目标之上 2000ms）。
+        val video = AudioTuning(
+            startMillis = 250, targetMillis = 350, maxMillis = 800, trackMillis = 150,
+            startWindowMillis = 0, trimHoldMillis = 600_000, lowLatency = false,
+        ).withKeepLateData(500)
+        val run = simulate(video, listOf(30_000 to 250, 60_000 to 250), 120_000)
+        println("视频小余量：$run")
+        assertEquals(0L, run.droppedMillis, "$run")
+        assertEquals(0, run.starvations, "$run")
+        assertTrue(run.maxLatencyMillis <= 350 + 500 + TRACK_MILLIS + 10, "峰值延迟受小余量约束：$run")
+        assertTrue(run.endLatencyMillis <= 350 + DriftController.DEADBAND_MILLIS + TRACK_MILLIS + 10, "结束时收回目标：$run")
+    }
+
+    @Test
     fun withoutStallsBothBehaveTheSame() {
         val before = simulate(old, emptyList(), 60_000)
         val after = simulate(keepLate, emptyList(), 60_000)
