@@ -43,6 +43,8 @@ class AudioStreamInfo(
     val transport: AudioTransport,
     /** `ParaAudio` 原文（只有采样参数，不含标识）。 */
     val parameters: String,
+    /** 这路声音是不是虚拟 Modem 的通话下行；播放端据此区分新通话与挂断后的残包。 */
+    val virtualModem: Boolean = false,
 ) {
     companion object {
         /** 控制连接上的声音（不走音频数据连接）在播放端用的「数据会话」号（第二路起加后缀）；真正的数据会话号是数字，不会撞。 */

@@ -3,6 +3,7 @@ package io.github.gcbond.openhc.core.dmsdp
 import io.github.gcbond.openhc.core.common.toHex
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioCodec
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioDepacketizer
+import io.github.gcbond.openhc.core.dmsdp.audio.AudioEvent
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioFraming
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioPacket
 import io.github.gcbond.openhc.core.dmsdp.audio.AudioRoute
@@ -87,6 +88,24 @@ internal class VirtualModemSession(
 
         /** 「还没开始推流」已经记过一次。 */
         var uplinkStateNoted = false
+
+        /**
+         * 播放端认这一路用的流信息（同一个实例贯穿「请求 → 音频包 → 结束通知」）：
+         * 挂断门控按对象身份区分新旧通话，哪怕手机复用了 DataSessionID。
+         */
+        val info: AudioStreamInfo by lazy {
+            AudioStreamInfo(
+                dataSessionId = sessionId,
+                sampleRate = 48_000,
+                channels = 2,
+                bitsPerSample = 16,
+                requestedCodec = null,
+                codec = AudioCodec.AAC,
+                transport = AudioTransport.UDP,
+                parameters = audioParameter.take(200),
+                virtualModem = serviceId == DmsdpConfig.VIRMODEM_SPEAKER_SERVICE_ID,
+            )
+        }
     }
 
     /**
@@ -95,24 +114,15 @@ internal class VirtualModemSession(
      * 解出的包统一标成 [AudioRoute.CALL]，由播放端放进通话音轨。
      */
     private inner class Downlink(private val stream: Stream) : AudioDepacketizer.Output {
-        val depacketizer = AudioDepacketizer(cipher, info(), this)
+        val depacketizer = AudioDepacketizer(cipher, stream.info, this)
         var finished = false
         var broken = false
+        var received = 0L
         var packets = 0L
-
-        fun info(): AudioStreamInfo = AudioStreamInfo(
-            dataSessionId = stream.sessionId,
-            sampleRate = 48_000,
-            channels = 2,
-            bitsPerSample = 16,
-            requestedCodec = null,
-            codec = AudioCodec.AAC,
-            transport = AudioTransport.UDP,
-            parameters = stream.audioParameter.take(200),
-        )
 
         fun feed(data: ByteArray, offset: Int, length: Int) {
             if (finished || broken) return
+            received += length
             try {
                 depacketizer.feed(data, offset, length)
             } catch (e: RuntimeException) {
@@ -128,6 +138,11 @@ internal class VirtualModemSession(
                 depacketizer.finish()
             } catch (e: RuntimeException) {
                 broken = true
+            }
+            try {
+                listener.onAudioEvent(AudioEvent.PeerClosed(stream.info, received))
+            } catch (_: RuntimeException) {
+                note("通话播放器结束通知失败")
             }
         }
 
@@ -272,6 +287,13 @@ internal class VirtualModemSession(
             note("虚拟 Modem 麦克风的数据端口还没开好，没有应答 SETUP")
             return
         }
+        if (message.header(SERVICE_TYPE)?.let { it != stream.serviceType } == true ||
+            message.header(SERVICE_ID) != stream.serviceId ||
+            message.header(DATA_SESSION_ID)?.let { it != stream.sessionId } == true
+        ) {
+            note("虚拟 Modem 麦克风 SETUP 的会话标识与当前会话不一致，没有应答")
+            return
+        }
         stream.state = State.SETTING_UP
         val port = parseClientPort(message.header(TRANSPORT))
         if (port == null) {
@@ -286,6 +308,8 @@ internal class VirtualModemSession(
     /** 从 `Transport: RTP/AVP/UDP;unicast;client_port=P--1` 里取 P（第二个是 RTCP 口，忽略）。 */
     private fun parseClientPort(transport: String?): Int? {
         val text = transport ?: return null
+        // 手机明确要求 TCP 传输时不能拿它的端口当 UDP 收端地址发声音。
+        if (text.startsWith("RTP/AVP/TCP", ignoreCase = true)) return null
         val at = text.indexOf("client_port=", ignoreCase = true)
         if (at < 0) return null
         val tail = text.substring(at + "client_port=".length)
@@ -328,6 +352,10 @@ internal class VirtualModemSession(
         this.out = out
         try {
             val stream = speaker ?: return note("没有虚拟 Modem 扬声器会话时手机连上了数据端口，忽略")
+            if (stream.downlink != null) {
+                note("虚拟 Modem 扬声器数据端口重复连上，忽略")
+                return
+            }
             stream.state = State.STREAMING
             stream.downlink = Downlink(stream)
             out.event(DmsdpEvent.VirtualModemSessionEstablished(stream.sessionId, stream.serviceType))
@@ -556,6 +584,15 @@ internal class VirtualModemSession(
             ?: return note("虚拟 Modem 触发消息的 DataSessionID 不可用")
         val serviceId = message.header(SERVICE_ID) ?: return
         val serviceType = message.header(SERVICE_TYPE) ?: return
+        val expectedType = if (serviceId == DmsdpConfig.VIRMODEM_SPEAKER_SERVICE_ID) {
+            SESSION_TYPE_VIRMODEM_SPEAKER.toString()
+        } else {
+            SESSION_TYPE_VIRMODEM_MIC.toString()
+        }
+        if (serviceType != expectedType) {
+            note("虚拟 Modem 触发消息的服务类型不匹配（ServiceID=$serviceId，ServiceType=$serviceType），没有应答")
+            return
+        }
         if (message.header(SIMPLE) != "1") {
             note("手机要求非 simple 的虚拟 Modem 流程（Simple=${message.header(SIMPLE)?.take(8)}），没有实现，没有应答")
             return
@@ -569,10 +606,26 @@ internal class VirtualModemSession(
             note("手机重复触发同一个虚拟 Modem 会话 $sessionId，已回 200")
             return
         }
+        // 新会话顶掉旧会话前，把旧的拆包、采集与待应答 SETUP 收干净，避免残包和状态泄漏。
+        existing?.setupCSeq?.let(setups::remove)
+        if (isSpeaker) {
+            speaker?.downlink?.finish()
+        } else {
+            mic?.let(::stopMicCapture)
+        }
         val stream = Stream(serviceId, serviceType, sessionId)
+        (message.header(AUDIO_PARAMETER) ?: message.header("ParaAudio"))?.let {
+            stream.audioParameter = it.take(200)
+        }
         stream.state = State.SETTING_UP
         if (isSpeaker) {
             speaker = stream
+            // 新通话的下行请求可能早于手机的通话状态消息，先通知播放端记下这一路。
+            try {
+                listener.onAudioEvent(AudioEvent.Requested(stream.info))
+            } catch (_: RuntimeException) {
+                note("通话播放器请求通知失败")
+            }
             target.event(DmsdpEvent.VirtualModemSessionRequested(sessionId, serviceType))
             // 扬声器：车机开监听，手机连进来推流（与媒体扬声器同一条路）。
             target.add(DmsdpAction.OpenVirtualModemSpeakers)
@@ -607,11 +660,16 @@ internal class VirtualModemSession(
         val target = out ?: return
         if (serviceId == DmsdpConfig.VIRMODEM_SPEAKER_SERVICE_ID) {
             if (speaker?.sessionId == sessionId) {
+                speaker?.let {
+                    it.downlink?.finish()
+                    it.setupCSeq?.let(setups::remove)
+                }
                 speaker = null
                 target.add(DmsdpAction.CloseVirtualModemSpeakers)
                 target.event(DmsdpEvent.VirtualModemSessionTornDown(sessionId, "手机拆除"))
             }
         } else if (mic?.sessionId == sessionId) {
+            mic?.setupCSeq?.let(setups::remove)
             mic?.let { stopMicCapture(it) }
             mic = null
             target.add(DmsdpAction.CloseVirtualModemMic)
@@ -626,7 +684,15 @@ internal class VirtualModemSession(
             stream.state = State.LISTENING
         } else {
             note("手机没有接受虚拟 Modem 的 SETUP（${message.startLine.take(48)}）")
-            if (stream === speaker) speaker = null else if (stream === mic) mic = null
+            if (stream === speaker) {
+                stream.downlink?.finish()
+                speaker = null
+                out?.add(DmsdpAction.CloseVirtualModemSpeakers)
+            } else if (stream === mic) {
+                stopMicCapture(stream)
+                mic = null
+                out?.add(DmsdpAction.CloseVirtualModemMic)
+            }
         }
     }
 

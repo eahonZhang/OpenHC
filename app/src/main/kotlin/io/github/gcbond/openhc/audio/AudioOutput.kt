@@ -106,10 +106,10 @@ internal class AudioOutput(
     private var supersededPackets = 0L
 
     /**
-     * 手机报的通话状态；没收到过通话消息时为 null，保持原有播放行为。
-     * 只有在手机明确报过挂断（IDLE）之后，才认为通话声道该关，见 [handleCallPhase]。
+     * 通话/铃声的残包门控：既看手机报的通话状态，也按虚拟 Modem 每一路流的身份区分新旧通话。
+     * 没收到过通话消息时保持原有播放行为，只在手机明确报过挂断（IDLE）后才关通话声道，见 [handleCallPhase]。
      */
-    private var callPhase: PhoneCallPhase? = null
+    private val callAudio = CallAudioGate()
 
     /** 挂断后忽略掉的通话/铃声包数（只为日志）。 */
     private var droppedCallPackets = 0L
@@ -119,17 +119,17 @@ internal class AudioOutput(
      * 音轨，车机会一直当成还在通话，媒体和导航都被压掉。
      */
     private fun handleCallPhase(phase: PhoneCallPhase?) {
-        callPhase = phase ?: callPhase
-        if (phase != PhoneCallPhase.IDLE) {
-            droppedCallPackets = 0L
-            return
-        }
+        val next = phase ?: return
         val stale = synchronized(lock) {
-            val matched = streams.entries.filter {
-                it.value.key.route == AudioRoute.CALL || it.value.key.route == AudioRoute.RINGTONE
+            callAudio.phaseChanged(next)
+            droppedCallPackets = 0L
+            if (next != PhoneCallPhase.IDLE) emptyList() else {
+                val matched = streams.entries.filter {
+                    it.value.key.route == AudioRoute.CALL || it.value.key.route == AudioRoute.RINGTONE
+                }
+                matched.forEach { streams.remove(it.key) }
+                matched.map { it.value }
             }
-            matched.forEach { streams.remove(it.key) }
-            matched.map { it.value }
         }
         for (stream in stale) {
             Log.i(TAG, "[$attemptId] 挂断，关掉${stream.label()}")
@@ -213,6 +213,7 @@ internal class AudioOutput(
         Log.i(TAG, "[$attemptId] $event")
         capture()?.onEvent(event)
         when (event) {
+            is AudioEvent.Requested -> synchronized(lock) { callAudio.requested(event.stream) }
             is AudioEvent.PhoneFocus -> onPhoneFocus(event.message)
             is AudioEvent.PhoneCallState -> {
                 val phase = when (event.phase) {
@@ -247,7 +248,10 @@ internal class AudioOutput(
                     if (since > CONTROL_AUDIO_ACTIVE_MS) synchronized(lock) { focus }?.dataSessionEnded()
                 }
             }
-            is AudioEvent.PeerClosed -> stopSession(event.stream.dataSessionId, "数据连接断开")
+            is AudioEvent.PeerClosed -> {
+                synchronized(lock) { callAudio.closed(event.stream) }
+                stopSession(event.stream.dataSessionId, "数据连接断开")
+            }
             else -> Unit
         }
     }
@@ -275,9 +279,8 @@ internal class AudioOutput(
                 return
             }
             // 挂断后手机还可能继续往通话/铃声那一路送数据：不再建播放器，免得车机一直当成在通话。
-            if (callPhase == PhoneCallPhase.IDLE &&
-                (packet.route == AudioRoute.CALL || packet.route == AudioRoute.RINGTONE)
-            ) {
+            // 虚拟 Modem 的通话下行按流的身份判断，允许挂断前已发起的新通话，只拦挂断后的旧流残包。
+            if (!callAudio.accepts(packet.route, packet.stream)) {
                 droppedCallPackets++
                 if (droppedCallPackets == 1L) {
                     Log.i(TAG, "[$attemptId] 挂断后${packet.route.label}那一路还在送数据，不再播放")
